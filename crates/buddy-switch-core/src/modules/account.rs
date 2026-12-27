@@ -645,6 +645,100 @@ pub fn account_meta(acc: &Value) -> Value {
     })
 }
 
+/// 手机号脱敏：保留前 3 位与后 4 位，中间打 `****`（`13800138000` → `138****0000`）。
+/// 上游 profile 有时已脱敏成 `138****0000`（数字只剩 7 位），按同一格式归一。
+fn mask_phone_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
+    let already_masked = trimmed.contains('*');
+    let valid = if already_masked {
+        digits.len() == 7
+    } else {
+        (8..=15).contains(&digits.len())
+    };
+    if !valid {
+        return None;
+    }
+    let (head, tail) = if already_masked {
+        (&digits[..3], &digits[3..])
+    } else {
+        (&digits[..3], &digits[digits.len() - 4..])
+    };
+    Some(format!("{head}****{tail}"))
+}
+
+/// 取 `access_token` JWT 的 payload（不验签：只读本机已保存凭据的声明）。
+fn access_token_claims(acc: &Value) -> Option<Value> {
+    use base64::Engine as _;
+    let token = acc.get("access_token").and_then(Value::as_str)?;
+    let payload = token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .ok()?;
+    serde_json::from_slice::<Value>(&bytes).ok()
+}
+
+fn json_object_value(value: Option<&Value>) -> Option<Value> {
+    match value? {
+        Value::String(text) => serde_json::from_str::<Value>(text).ok(),
+        other @ Value::Object(_) => Some(other.clone()),
+        _ => None,
+    }
+}
+
+/// 账号绑定手机号 → **脱敏形态**（`138****0000`）；拿不到返回 `None`。
+///
+/// 来源顺序：
+/// 1. `access_token` JWT 的 `preferred_username`（登录手机号，11 位大陆号）；
+/// 2. `profile_raw.phoneNumber`（旧账号明文；新版客户端已改成 `$wbEncrypted` 信封，读不出）；
+/// 3. `profile_raw.account.phoneNumber` / `auth_raw.account.phoneNumber`（老客户端明文）。
+///
+/// 只下发脱敏值，原始号码不离开后端。
+pub fn masked_phone_for(acc: &Value) -> Option<String> {
+    if let Some(claims) = access_token_claims(acc) {
+        if let Some(raw) = claims.get("preferred_username").and_then(Value::as_str) {
+            let trimmed = raw.trim();
+            let is_cn_mobile = trimmed.len() == 11
+                && trimmed.starts_with('1')
+                && trimmed.chars().all(|c| c.is_ascii_digit());
+            if is_cn_mobile {
+                if let Some(masked) = mask_phone_string(trimmed) {
+                    return Some(masked);
+                }
+            }
+        }
+    }
+    let profile = json_object_value(acc.get("profile_raw"));
+    let auth_raw = json_object_value(acc.get("auth_raw"));
+    let found = [
+        profile
+            .as_ref()
+            .and_then(|p| p.get("phoneNumber"))
+            .and_then(Value::as_str),
+        profile.as_ref().and_then(|p| {
+            p.get("account")
+                .and_then(|a| a.get("phoneNumber"))
+                .and_then(Value::as_str)
+        }),
+        auth_raw.as_ref().and_then(|a| {
+            a.get("account")
+                .and_then(|acc| acc.get("phoneNumber"))
+                .and_then(Value::as_str)
+        }),
+        profile
+            .as_ref()
+            .and_then(|p| p.get("phone"))
+            .and_then(Value::as_str),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(mask_phone_string);
+    found
+}
+
 /// 账号库记录 → 下发前端的展示元数据（**含昵称回落**）。
 ///
 /// 与 [`account_meta`] 的唯一区别：库里 `nickname` 可能是客户端 5.6 的**加密信封**
@@ -674,6 +768,19 @@ pub fn account_meta_for(region: Region, acc: &Value) -> Value {
             "webSession".to_string(),
             crate::modules::web_session::status_summary_for(region, acc),
         );
+    }
+    // 桌面独占守卫：与 WorkBuddy 桌面端同号的账号会被冻结（不进网关池、不刷新、
+    // 不签到 / 不查积分）。把状态随账号元信息一起下发，供账号列表明确标注
+    // 「与 WorkBuddy 冲突，不参与账号池轮换」。只读守卫状态文件，无进程探测。
+    let desktop_guard = get_str(acc, "uid")
+        .and_then(|uid| crate::modules::desktop_guard::account_guard_state(region, &uid));
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("desktopGuard".to_string(), json!(desktop_guard));
+    }
+    // 绑定手机号（**只下发脱敏形态**，中间 4 位为 `****`）：卡片上标记账号归属，
+    // 避免只看到 UID。拿不到时为 null，卡片不渲染该行。
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert("phone".to_string(), json!(masked_phone_for(acc)));
     }
     meta
 }
@@ -1355,6 +1462,41 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn masked_phone_prefers_jwt_and_masks_middle_four() {
+        // 11 位手机号的 preferred_username，中间 4 位必须打星
+        let claims = json!({ "preferred_username": "13800138000" });
+        let payload = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(&claims).unwrap())
+        };
+        let acc = json!({
+            "uid": "u1",
+            "access_token": format!("hdr.{payload}.sig"),
+            "profile_raw": { "phoneNumber": { "$wbEncrypted": 1, "envelope": "x" } }
+        });
+        assert_eq!(masked_phone_for(&acc).as_deref(), Some("138****0000"));
+    }
+
+    #[test]
+    fn masked_phone_falls_back_to_plain_profile_and_normalizes_masked() {
+        let acc = json!({ "profile_raw": { "phoneNumber": "137****0000" } });
+        assert_eq!(masked_phone_for(&acc).as_deref(), Some("137****0000"));
+
+        let acc2 = json!({ "profile_raw": "{\"phoneNumber\":\"13900139000\"}" });
+        assert_eq!(masked_phone_for(&acc2).as_deref(), Some("139****0000"));
+
+        // 只有加密信封 / 非手机号 → None，绝不把信封 JSON 或原始号码下发
+        let acc3 = json!({
+            "access_token": "not-a-jwt",
+            "profile_raw": { "phoneNumber": { "$wbEncrypted": 1, "envelope": "x" } }
+        });
+        assert_eq!(masked_phone_for(&acc3), None);
+        let acc4 = json!({ "access_token": "a.b.c" });
+        assert_eq!(masked_phone_for(&acc4), None);
+    }
 
     #[test]
     fn account_meta_strips_tokens() {

@@ -171,7 +171,7 @@ export const en = {
   "appSettings.update.title": "Updates",
   "appSettings.update.auto.label": "Check for updates automatically",
   "appSettings.update.auto.description":
-    "Checks every 30 minutes; you can still check manually below when this is off",
+    "Checks every 6 hours; you can still check manually below when this is off",
   "appSettings.update.current": "Current version: ",
   "appSettings.update.source": "Public update source",
   "appSettings.update.openRelease": "Open GitHub Releases",

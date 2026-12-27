@@ -9,12 +9,12 @@ describe("describePoolStatus —— 网关池治理态徽标口径（issue #342�
     expect(describePoolStatus({})).toEqual([]);
   });
 
-  it("风控暂停：true ⇒ destructive 徽标，原因作为悬浮提示", () => {
+  it("风控暂停：true ⇒ warning 徽标，原因作为悬浮提示", () => {
     const chips = describePoolStatus({ riskPaused: true, riskPausedReason: "命中限流" });
     expect(chips).toHaveLength(1);
     expect(chips[0]).toMatchObject({
       kind: "riskPaused",
-      tone: "destructive",
+      tone: "warning",
       labelKey: "shared.poolStatus.riskPaused",
       hint: "命中限流",
     });

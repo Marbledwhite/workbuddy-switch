@@ -17,7 +17,6 @@ use std::time::Duration;
 
 use crate::modules::account::{
     account_display_name, automation_paused, build_auth_headers, envelope_token_error,
-    load_accounts_for,
 };
 use crate::modules::config::{
     add_checkin_log, http_request, load_checkin_config, load_checkin_logs, now_ms, RunFlagGuard,
@@ -113,17 +112,11 @@ async fn checkin_request_for(region: Region, path: &str, account: &Value) -> Val
     }
     let url = format!("{}{path}", region_spec(region).billing_base);
     let headers = build_auth_headers(account);
+    // ★ 签到不经过请求风控准入：并发 / RPM 限制只用于网关对话流量。
+    //   签到是低频只读动作，若被网关级别的并发限制拦下，界面会误报
+    //   「风控准入拦截」，看起来像账号爆红；401/429 结果仍由下方
+    //   record_platform_response 记录并进入冷却状态。
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
-    let _risk_permit = match crate::modules::risk_control::admit_platform_request(
-        "workbuddy",
-        region.as_str(),
-        uid,
-    )
-    .await
-    {
-        Ok(permit) => permit,
-        Err(error) => return json!({"code": -3, "message": format!("风控准入拦截：{error}")}),
-    };
     let resp = http_request(&url, "POST", Some(json!({})), Some(&headers)).await;
     let code = resp.get("code").and_then(Value::as_i64).unwrap_or(-1);
     let reason = resp
@@ -290,6 +283,10 @@ pub async fn checkin_account(account: &Value) -> Value {
 
 /// 按 region 对单个账号执行完整签到流程：惰性刷新 → 查状态 → 未签到时提交 → 写提交日志。
 pub async fn checkin_account_for(region: Region, account: &Value) -> Value {
+    // 桌面独占守卫：冻结账号（WorkBuddy 桌面端持有 / 隔离）不跑任何 BS 任务。
+    if crate::modules::desktop_guard::is_account_frozen(region, account) {
+        return json!({"result": "skipped", "error": "账号由 WorkBuddy 桌面端独占（已冻结），跳过签到"});
+    }
     let Some(_account_guard) = AccountRunGuard::try_acquire(account) else {
         return json!({"result": "error", "error": "该账号正在签到，请稍后再试"});
     };
@@ -423,7 +420,7 @@ pub async fn run_checkin_cycle_for_filtered(
     if cfg.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
         return json!({"status": "disabled"});
     }
-    let accounts = load_accounts_for(region);
+    let accounts = crate::modules::desktop_guard::load_active_accounts_for(region);
     if accounts.is_empty() {
         return json!({"status": "no_accounts"});
     }
@@ -462,7 +459,7 @@ pub fn all_accounts_checked_in_today() -> bool {
 /// Empty account list is false so the tray keeps offering 一键签到.
 pub fn all_accounts_checked_in_today_for(region: Region) -> bool {
     accounts_checked_in_today(
-        &load_accounts_for(region),
+        &crate::modules::desktop_guard::load_active_accounts_for(region),
         &load_checkin_logs(),
         &date_str(None),
     )
@@ -502,7 +499,7 @@ pub async fn run_checkin_all_for(region: Region) -> Value {
     let Some(_guard) = RunFlagGuard::try_acquire(checkin_running_flag(region)) else {
         return json!({"accounts": [], "status": "skipped", "reason": "already_running"});
     };
-    let accounts = load_accounts_for(region);
+    let accounts = crate::modules::desktop_guard::load_active_accounts_for(region);
     let mut results: Vec<Value> = Vec::new();
     for acc in accounts {
         let r = checkin_account_for(region, &acc).await;

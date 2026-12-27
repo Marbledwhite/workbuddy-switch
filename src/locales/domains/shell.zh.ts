@@ -162,7 +162,7 @@ export const zh = {
 
   "appSettings.update.title": "自动更新",
   "appSettings.update.auto.label": "自动检查更新",
-  "appSettings.update.auto.description": "每 30 分钟检查一次；关闭后仍可在下方手动检查",
+  "appSettings.update.auto.description": "每 6 小时检查一次；关闭后仍可在下方手动检查",
   "appSettings.update.current": "当前版本：",
   "appSettings.update.source": "公开更新源",
   "appSettings.update.openRelease": "打开 GitHub Release",

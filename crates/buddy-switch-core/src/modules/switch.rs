@@ -193,6 +193,9 @@ pub fn switch_account_cross_with_sync(
     progress("开始切换账号…");
     let acc = account::find_account_for(region, account_id)
         .ok_or_else(|| format!("账号不存在: {account_id}"))?;
+    // 桌面独占守卫：切换前先对账一次，把桌面端当前账号的最新 token 镜像进账号库。
+    crate::modules::desktop_guard::reconcile_region(region);
+    let target_uid = account::get_str(&acc, "uid").unwrap_or_default();
     if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
         return Err(
             "该账号的 refresh_token 已被服务端吊销，自动续期无法恢复，请重新登录或使用『从客户端导入』覆盖"
@@ -261,15 +264,27 @@ pub fn switch_account_cross_with_sync(
         }
     }
     progress("正在写入认证文件…");
-    auth_file::write_account_to_auth_file_for(region, &acc)?;
+    // 切换钩子：写入前先标记目标账号由桌面独占，避免启动后 BS 同时刷新它。
+    if !target_uid.is_empty() {
+        crate::modules::desktop_guard::mark_desktop_owned(region, &target_uid, "switch-target");
+    }
+    if let Err(error) = auth_file::write_account_to_auth_file_for(region, &acc) {
+        let _ = crate::modules::desktop_guard::reconcile_region(region);
+        return Err(error);
+    }
     // ★ 记录「最近使用」：切换即代表该账号被**实际使用**（时间戳口径与账号库既有
     // `createdAt` / `refreshedAt` 一致）。写入失败**不阻断**切换 —— 认证文件已写好、
     // 账号已被用上，一条本地记账失败不该把整个切换判为失败（故忽略错误，不 `?`）。
     let _ = account::touch_last_used_for(region, account_id);
-    if restart {
+    let launch_result = if restart {
         progress("正在启动 WorkBuddy…");
-        launch_workbuddy_for(region, Some(&progress))?;
-    }
+        launch_workbuddy_for(region, Some(&progress))
+    } else {
+        Ok(())
+    };
+    // 对账：新桌面账号保持冻结；旧桌面账号释放回 BS 池。
+    let _ = crate::modules::desktop_guard::reconcile_region(region);
+    launch_result?;
     progress("切换完成");
 
     let mut result = json!({

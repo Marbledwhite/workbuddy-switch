@@ -40,6 +40,7 @@ pub mod companion;
 pub mod config;
 pub mod connector;
 // Q1 · 诊断包导出（只读、复用备份的凭据剥离键集；不含会话正文与路径）。
+pub mod desktop_guard;
 pub mod diagnostics;
 // E1 · 代理 KPI 台账的只读视图（core 只读 gateway 写的台账，不引入反向依赖）。
 pub mod credit_usage;

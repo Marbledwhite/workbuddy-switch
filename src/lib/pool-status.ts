@@ -12,8 +12,8 @@ export type PoolStatusKind = "riskPaused" | "excluded";
 
 export interface PoolStatusChip {
   kind: PoolStatusKind;
-  /** 徽标色调：风控暂停用 destructive，已排除用 secondary。 */
-  tone: "destructive" | "secondary";
+  /** 徽标色调：风控暂停（BS 自身规则）用 warning 黄色，已排除用 secondary。 */
+  tone: "warning" | "secondary";
   labelKey: "shared.poolStatus.riskPaused" | "shared.poolStatus.excluded";
   /** 悬浮提示（风控原因 / 排除备注；空白归一为 `null`）。 */
   hint: string | null;
@@ -45,7 +45,8 @@ export function describePoolStatus(flags: PoolStatusFlags | null | undefined): P
   if (flags?.riskPaused === true) {
     chips.push({
       kind: "riskPaused",
-      tone: "destructive",
+      // 2026-12-27：风控暂停是 BS 自己的规则，不是账号吊销 ⇒ 黄色警告，避免与红色故障混淆。
+      tone: "warning",
       labelKey: "shared.poolStatus.riskPaused",
       hint: blank(flags.riskPausedReason),
     });

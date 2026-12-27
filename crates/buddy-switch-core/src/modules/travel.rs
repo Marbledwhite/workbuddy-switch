@@ -11,7 +11,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use crate::modules::account::{
-    account_display_name, build_auth_headers, envelope_token_error, load_accounts,
+    account_display_name, build_auth_headers, envelope_token_error,
 };
 use crate::modules::config::{
     http_request, load_checkin_config, load_travel_cache, load_travel_config, now_ms, now_secs,
@@ -871,7 +871,7 @@ pub async fn run_travel_cycle_filtered(only: Option<&std::collections::HashSet<S
     if cfg.get("enabled").and_then(Value::as_bool) != Some(true) {
         return json!({"status": "disabled"});
     }
-    let accounts = load_accounts();
+    let accounts = crate::modules::desktop_guard::load_active_accounts();
     if accounts.is_empty() {
         return json!({"status": "no_accounts"});
     }
@@ -950,7 +950,7 @@ pub async fn run_travel_claim_cycle_filtered(
         return json!({"status": "skipped", "reason": "nothing-to-claim"});
     }
 
-    let accounts = load_accounts();
+    let accounts = crate::modules::desktop_guard::load_active_accounts();
     let mut claimed = 0;
     let total = ids.len();
     let mut overlay_results = Map::new();
@@ -1028,7 +1028,7 @@ pub async fn reconcile_due_travel(account_id: Option<&str>) {
         return;
     }
 
-    let accounts = load_accounts();
+    let accounts = crate::modules::desktop_guard::load_active_accounts();
     let mut overlay_results = Map::new();
     for id in due {
         let Some(account) = accounts

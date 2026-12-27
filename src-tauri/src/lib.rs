@@ -33,7 +33,7 @@ use buddy_switch_core::modules::background::{TaskKind, TaskSpec, TASKS};
 use buddy_switch_core::modules::product::Product;
 use buddy_switch_core::modules::runtime_log;
 use std::time::Duration;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 /// 宿主诊断输出的**唯一出口**：写运行日志，并在 **debug** 构建同时打 stderr。
 ///
@@ -488,6 +488,14 @@ pub fn run() {
             app.manage(unified_gateway::UnifiedGatewayRuntime::new());
             // README 截图模式只渲染前端虚构数据，禁止读取账号后执行签到、轮换或保活。
             if !is_screenshot_demo() {
+                // 守卫冻结集合一变化就通知前端即时刷新（冻结/解冻无需手动刷新页面）。
+                let guard_app = app.handle().clone();
+                modules::desktop_guard::set_change_hook(move || {
+                    let _ = guard_app.emit("desktop-guard-changed", ());
+                });
+                // 桌面独占守卫：启动即同步对账一次，再起 2.5s 监听线程；
+                // 必须早于后台刷新循环与网关，避免启动瞬间双持刷新。
+                modules::desktop_guard::start_watcher();
                 spawn_background_loops();
                 // P15 · 外部 Agent hook 的本地接收端：只绑 `127.0.0.1`。
                 //

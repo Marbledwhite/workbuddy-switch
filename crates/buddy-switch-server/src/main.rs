@@ -567,6 +567,8 @@ async fn serve(args: &[String]) {
         open_browser(&browser_addr(&host, port));
     }
 
+    // 桌面独占守卫：必须在任何后台刷新 / 网关请求之前完成首轮对账。
+    buddy_switch_core::modules::desktop_guard::start_watcher();
     spawn_background_loops();
 
     // P15 · 外部 Agent hook 接收端（与桌面宿主 `src-tauri/src/lib.rs` 同款）。

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import * as api from "@/lib/api";
+import { ENCRYPTED_CREDENTIAL_REASON } from "@/lib/api";
 import { isWorkbuddyCurrent } from "@/lib/account-current";
 import type { AccountMeta, AppStatus, CreditExpiry, Region } from "@/lib/types";
 
@@ -307,15 +308,26 @@ async function loadCredits(accountIds: string[], force: boolean, silent: boolean
 
   await Promise.all(
     toFetch.map(async (id) => {
-      const result = await fetchCreditExpiry(id, region);
+      let result = await fetchCreditExpiry(id, region);
       creditInflight[region].delete(id);
-      useAccountsStore.setState((s) => {
-        const cur = selectRegionSlice(s, region);
-        return regionPatch(s, region, {
-          creditMap: { ...cur.creditMap, [id]: result },
-          creditLoadingMap: silent ? cur.creditLoadingMap : { ...cur.creditLoadingMap, [id]: false },
+      const write = (r: CreditExpiry) =>
+        useAccountsStore.setState((s) => {
+          const cur = selectRegionSlice(s, region);
+          return regionPatch(s, region, {
+            creditMap: { ...cur.creditMap, [id]: r },
+            creditLoadingMap: silent ? cur.creditLoadingMap : { ...cur.creditLoadingMap, [id]: false },
+          });
         });
-      });
+      write(result);
+      // 启动瞬间桌面守卫可能仍在用 Electron 探针解锁信封凭据：首轮会拿到
+      // encrypted_credential。延迟重试一次，解锁完成后卡片自动恢复为明文数据。
+      if (!result.ok && result.reason === ENCRYPTED_CREDENTIAL_REASON) {
+        setTimeout(() => {
+          void fetchCreditExpiry(id, region).then((retry) => {
+            if (retry.ok) write(retry);
+          }).catch(() => {});
+        }, 2500);
+      }
     }),
   );
 

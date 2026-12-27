@@ -13,7 +13,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
 
-use crate::modules::account::{account_display_name, load_accounts_for};
+use crate::modules::account::account_display_name;
 use crate::modules::config::{authed_json_request_for, load_checkin_config, now_ms};
 use crate::modules::cst::in_night_window;
 use crate::modules::refresh::ensure_fresh_token_for;
@@ -302,7 +302,7 @@ pub async fn run_cat_cycle_for_filtered(
     if region != Region::Cn {
         return json!({"status": "unsupported", "reason": "cat is CN only"});
     }
-    let accounts = load_accounts_for(region)
+    let accounts = crate::modules::desktop_guard::load_active_accounts_for(region)
         .into_iter()
         .filter(|account| crate::modules::account::included_in_schedule_filter(account, only))
         .collect();

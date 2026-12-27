@@ -61,6 +61,7 @@ export interface AccountMeta {
   /** issue #340：网页登录态托管摘要（仅国内版 codebuddy.cn 支持）。 */
   webSession?: WebSessionSummary | null;
   /**
+  /**
    * issue #342：是否被显式排除出网关账号池（只读；后端 join 排除表
    * `gateway_pool_exclusions.json`）。缺省 / `false` = 未排除。
    */
@@ -71,6 +72,19 @@ export interface AccountMeta {
   riskPaused?: boolean;
   /** 风控暂停原因（空串归一为 `null`）。 */
   riskPausedReason?: string | null;
+  /**
+   * 桌面独占守卫标记（后端 `desktop_guard::account_guard_state`）：
+   * - `"desktop"`：该账号正由 WorkBuddy 桌面端登录 → 与桌面端冲突，已冻结，
+   *   **不参与账号池轮换**，也不参与签到 / 保活 / 积分查询；
+   * - `"quarantine"`：隔离态，同样不参与轮换与刷新；
+   * - `null` / 缺失：正常参与账号池。
+   */
+  desktopGuard?: "desktop" | "quarantine" | null;
+  /**
+   * 绑定手机号（后端已脱敏：前 3 位 + `****` + 后 4 位，例如 `138****0000`）。
+   * 缺失 / `null` 表示拿不到（凭据里只有加密信封），卡片不渲染该行。
+   */
+  phone?: string | null;
 }
 
 /** 账号绑定的 codebuddy.cn 网页登录态摘要（绝不含 cookie / UA）。 */

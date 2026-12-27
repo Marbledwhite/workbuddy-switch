@@ -1107,7 +1107,12 @@ async fn relay_once(
         let accounts = account::load_accounts_for(request.region);
         let mut pool = state.pool.write().await;
         pool.sync_accounts(&accounts, Some(realm));
-        pool.sync_exclusions(scope, &exclusions::load_for(scope));
+        let mut merged_exclusions = exclusions::load_for(scope);
+        buddy_switch_core::modules::desktop_guard::merge_into_exclusions(
+            request.region,
+            &mut merged_exclusions,
+        );
+        pool.sync_exclusions(scope, &merged_exclusions);
     }
 
     // 会话粘性键；客户端没给会话 id 时为 `None`（整段跳过粘性，保持原行为）。
@@ -1172,6 +1177,43 @@ async fn relay_once(
         // ★ 每轮重取时间：冷却靠**墙钟**到期，而重试之间真的会过去几十毫秒~几秒。
         //   用入口那个快照会让「刚到期」的号在这一轮里仍被判为冷却中。
         now_ms = timeutil::now_ms();
+        // ★★ 本地补丁（owner）：裸 401/403 后的**整池冷却** —— 一上来就短路，不选号、不换号、
+        //    不向上游发任何请求。上游对「同出口 + 同批次新会话」常整组吊销（2026-12-27 01:24
+        //    实测 35 秒三号依次 401）；此时逐号冷却 + 换号只会把剩下健康的号一起送走。
+        let auth_pause_ms = state
+            .auth_reject_remaining_ms(request.region, now_ms)
+            .await;
+        if auth_pause_ms > 0 {
+            let remain_secs = (auth_pause_ms.max(0) as u64).div_ceil(1000).max(1);
+            let reason = format!(
+                "整池暂停中：上游刚拒绝过凭据（裸 401/403），剩余 {remain_secs}s，期间不换号、不向上游发请求"
+            );
+            attempts.push(UpstreamAttempt {
+                account: String::new(),
+                uid: String::new(),
+                status: 0,
+                reason: reason.clone(),
+            });
+            if last.is_none() {
+                last = Some(RelayFailure {
+                    error: GatewayError::Upstream {
+                        kind: buddy_switch_core::modules::upstream::UpstreamErrorKind::SessionDead,
+                        status: 401,
+                        message: format!(
+                            "网关已暂停转发：{reason}。请检查账号是否被上游批量吊销（重新登录 / 降低并发），到期后自动恢复试探。"
+                        ),
+                        attempts: attempts.clone(),
+                    },
+                    account: String::new(),
+                    uid: String::new(),
+                    upstream_message: reason,
+                    sanitized: request.sanitized,
+                    event: None,
+                    fallback: None,
+                });
+            }
+            break;
+        }
         // ★ 模型闸门（跨请求）：同一模型已在多个账号上失败 ⇒ 这一轮**一个请求都不发**。
         //
         // 与下面的「本轮第 2 个账号失败即停」是两个层次：那条只能挽回**当前**这一轮，
@@ -1324,13 +1366,10 @@ async fn relay_once(
 
         let uid = account::get_str(&account_value, "uid").unwrap_or_default();
         let account_name = account::account_display_name(&account_value);
-        let _risk_permit = match crate::risk_controls::admit_request(
-            &state.risk_store,
-            "workbuddy",
-            request.region.as_str(),
-            &uid,
-            now_ms.max(0) as u64,
-        ) {
+        // ★ 本地补丁（owner）：限速类准入失败先等待（至多 RISK_ADMIT_WAIT_MS），不直接回 429；
+        //   真正超时才按原逻辑报 429。这样 10 RPM 之类的限速是「变慢」而不是「报错」。
+        let _risk_permit = match admit_request_with_wait(state, request.region.as_str(), &uid).await
+        {
             Ok(permit) => permit,
             Err(error) => {
                 attempts.push(UpstreamAttempt {
@@ -1714,6 +1753,23 @@ async fn relay_once(
                                 "gateway",
                                 &message,
                             );
+                            // ★ 本地补丁（owner）：裸 401/403 ⇒ 整池暂停（不换号）。
+                            //   与 should_rotate(AuthRejected)=false 配套：本请求立即停，
+                            //   后续请求在冷却期内直接短路，一个上游请求都不再发。
+                            let cooldown_ms = state.config.read().await.auth_reject_pool_cooldown_ms;
+                            if let Some(until) = state
+                                .trip_auth_reject_cooldown(request.region, now_ms, cooldown_ms)
+                                .await
+                            {
+                                buddy_switch_core::modules::runtime_log::warn(
+                                    "wb-chat",
+                                    format!(
+                                        "裸 401/403（account={account_name} uid={uid} status={status}）→ 整池暂停转发 {}s（至 {}），不换号",
+                                        cooldown_ms / 1000,
+                                        until
+                                    ),
+                                );
+                            }
                         }
                         UpstreamEvent::SessionDead => {
                             let _ = crate::risk_controls::pause_account(
@@ -1920,10 +1976,28 @@ pub fn scope_key(region: Region) -> &'static str {
 /// - **400 / 422 参数错**：同一份坏参数喂给下一个号 = 白烧 N 个账号的配额；
 /// - **404**：可能是「该账号的模型清单里没有它」，换 **1 次**足够，第 3 次纯浪费。
 fn should_rotate(event: &UpstreamEvent, attempt: usize) -> bool {
-    let _ = (event, attempt);
-    // Relay 调用是非幂等 POST。对任何上游失败自动换账号重发，都可能重复执行
-    // 已被上游接收的操作；认证拒绝、封禁、限流与额度不足也必须由当前账号处理。
-    false
+    match event {
+        // 换号能救的：额度不足、限流、模型被封、上游抖动、会话失效、凭据被拒。
+        // ★ 本地私有补丁（workbuddy-switch-fork）：恢复账号级失败的请求内换号。
+        //   上游 c96ebd9c 把本函数整体改成 false（「非幂等 POST」顾虑），导致池里
+        //   有健康账号时也会把死号的 401/429 直接抛给客户端（客户端只看到「API 密钥
+        //   无效」AUTH，不会重试）。账号级拒绝意味着本次请求未被上游执行，换号安全。
+        UpstreamEvent::HardCredit
+        | UpstreamEvent::SoftRate { .. }
+        | UpstreamEvent::ModelBlocked
+        | UpstreamEvent::Server
+        | UpstreamEvent::Timeout
+        | UpstreamEvent::SessionDead => true,
+        // ★ 本地补丁（owner）：裸 401/403 **不换号**。
+        //   2026-12-27 实测：一个账号收到 APISIX 裸 401 后，原逻辑立刻换下一个账号（1 发即 401）、
+        //   再换第三个账号（26 秒后 401）——35 秒把同批重登的 3 个号全部送走。裸 401/403 是上游对
+        //   会话的整组回收，换号不会救回来，只会扩散。改为整池暂停（见 auth_reject_cooldown）。
+        UpstreamEvent::AuthRejected => false,
+        // 只换一次（`attempt == 0` 时还允许再试一个号）。
+        UpstreamEvent::NotFound => attempt == 0,
+        // 调用方自己的问题，换谁都一样。
+        UpstreamEvent::Client => false,
+    }
 }
 
 /// 流内信封错误的接收方：把治理副作用丢到**后台任务**（`poll_next` 里不能 `.await`）。
@@ -2036,6 +2110,22 @@ pub async fn note_envelope_failure(
                 "gateway",
                 &describe_event(event),
             );
+            // ★ 本地补丁（owner）：200 信封里的裸 401/403 同样触发整池暂停（与 HTTP 非 2xx 路径一致）。
+            let cooldown_ms = state.config.read().await.auth_reject_pool_cooldown_ms;
+            if let Some(until) = state
+                .trip_auth_reject_cooldown(region, now_ms, cooldown_ms)
+                .await
+            {
+                buddy_switch_core::modules::runtime_log::warn(
+                    "wb-chat",
+                    format!(
+                        "信封内裸 401/403（uid={uid} status={}）→ 整池暂停转发 {}s（至 {}），不换号",
+                        envelope.status,
+                        cooldown_ms / 1000,
+                        until
+                    ),
+                );
+            }
         }
         UpstreamEvent::SessionDead => {
             let _ = crate::risk_controls::pause_account(
@@ -2140,7 +2230,7 @@ fn describe_event(event: &UpstreamEvent) -> String {
         UpstreamEvent::SessionDead => "12153 会话失效 → 三振禁用".to_string(),
         // 401/403 是**该账号的凭据**被拒：冷却该账号，但当前请求不换号。
         UpstreamEvent::AuthRejected => {
-            "401/403 凭据被拒 → 冷却当前账号（不换号，保活续期后可自愈）".to_string()
+            "401/403 凭据被拒 → 整池暂停转发（不换号；冷却期内不向上游发请求）".to_string()
         }
         UpstreamEvent::Client => "4xx 调用方错误（不换号）".to_string(),
     }
@@ -2157,6 +2247,42 @@ fn describe_event(event: &UpstreamEvent) -> String {
 /// 加 `Notify` 要在池里引入等待者队列与唤醒时机（谁 release 谁 notify），
 /// 出错的方式比轮询更隐蔽。这里 50ms 一跳、最长 2s（6 次/40 次），
 /// 对「本机单用户工具」的量级完全够用；真需要时再换成信号量。
+/// 限速类准入失败的最大等待时长（毫秒）。
+///
+/// 风控准入（`request_risk_settings.json`）里的 RPM / 间隔 / 并发限制命中时，
+/// 网关**先等**（每 250ms 重试一次准入），而不是立刻把 429 甩给客户端 ——
+/// 否则开了 `requests_per_minute=10` 后 agent 每第 11 发就会报错，体验是「坏掉」而不是「变慢」。
+const RISK_ADMIT_WAIT_MS: i64 = 60_000;
+
+/// 带等待的风控准入（见 [`RISK_ADMIT_WAIT_MS`]）。非限速类失败（暂停等）立刻返回。
+async fn admit_request_with_wait(
+    state: &GatewayState,
+    region: &str,
+    uid: &str,
+) -> Result<buddy_switch_core::modules::risk_control::RiskPermit, String> {
+    let deadline = timeutil::now_ms() + RISK_ADMIT_WAIT_MS;
+    loop {
+        let now = timeutil::now_ms().max(0) as u64;
+        match crate::risk_controls::admit_request(&state.risk_store, "workbuddy", region, uid, now)
+        {
+            Ok(permit) => return Ok(permit),
+            Err(error) => {
+                let waitable = error.contains("request rate limit reached")
+                    || error.contains("minimum account request gap not elapsed")
+                    || error.contains("concurrency limit reached");
+                let remaining = deadline - timeutil::now_ms();
+                if !waitable || remaining <= 0 {
+                    return Err(error);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(
+                    remaining.min(250) as u64,
+                ))
+                .await;
+            }
+        }
+    }
+}
+
 async fn acquire_with_wait(
     state: &GatewayState,
     uid: &str,
@@ -2549,7 +2675,10 @@ async fn select_account(
         Ok(account_value) => {
             let uid = account::get_str(&account_value, "uid").unwrap_or_default();
             // 已排除的账号**绝不能**从这里漏回来（否则「排除」只是个好看的开关）。
-            if !uid.is_empty() && state.pool.read().await.is_excluded(&uid) {
+            if !uid.is_empty()
+                && (state.pool.read().await.is_excluded(&uid)
+                    || buddy_switch_core::modules::desktop_guard::is_uid_frozen_live(region, &uid))
+            {
                 return None;
             }
             if crate::risk_controls::account_blocked(
@@ -3488,14 +3617,19 @@ mod tests {
         assert_eq!(bad_request.status(), 400);
     }
 
-    /// 认证拒绝、封禁、限流和额度不足都必须停止当前请求，不能转交给另一个账号。
+    /// 账号级失败（会话失效 / 额度不足 / 限流 / 上游抖动）必须换号重试；
+    /// 参数错不换号；**裸 401/403（AuthRejected）也不换号**（改为整池暂停，见 should_rotate）。
     #[test]
-    fn terminal_account_outcomes_do_not_rotate_accounts() {
+    fn account_level_failures_rotate_accounts() {
         use crate::pool::UpstreamEvent;
-        assert!(!should_rotate(&UpstreamEvent::AuthRejected, 0));
+        assert!(
+            !should_rotate(&UpstreamEvent::AuthRejected, 0),
+            "裸 401/403 必须停手 + 整池暂停，不能再换号送人头"
+        );
         assert!(!should_rotate(&UpstreamEvent::AuthRejected, 5));
-        assert!(!should_rotate(&UpstreamEvent::HardCredit, 0));
-        assert!(!should_rotate(
+        assert!(should_rotate(&UpstreamEvent::SessionDead, 0));
+        assert!(should_rotate(&UpstreamEvent::HardCredit, 0));
+        assert!(should_rotate(
             &UpstreamEvent::SoftRate {
                 reset_at_ms: None,
                 model_scoped: false
@@ -3505,8 +3639,8 @@ mod tests {
         // 对照：参数错（400/422）仍然不换号 —— 换号只是把同一份坏参数喂给下一个号。
         assert!(!should_rotate(&UpstreamEvent::Client, 0));
         assert!(
-            describe_event(&UpstreamEvent::AuthRejected).contains("不换号"),
-            "用户可见说明必须与终态策略一致"
+            describe_event(&UpstreamEvent::AuthRejected).contains("整池暂停"),
+            "用户可见说明必须与整池暂停策略一致"
         );
     }
 }

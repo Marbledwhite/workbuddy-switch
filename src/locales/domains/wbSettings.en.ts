@@ -248,6 +248,9 @@ export const en = {
   "wbSettings.update.openDownloadPage": "Open download page",
   "wbSettings.update.errorProxyHint": "If this machine needs a proxy, set it in Global settings → Update proxy and retry; you can also open the download page and install manually.",
   "wbSettings.update.viewFullNotes": "View full release notes",
+  "wbSettings.update.v2Hint": "This is the v2 guard build: installing the official package would overwrite the desktop-owner guard. Copy the sync prompt and run the one-click script in your WorkBuddy chat (upstream rebase + guard port + tests + exe export).",
+  "wbSettings.update.v2Sync": "Copy sync prompt",
+  "wbSettings.update.v2Copied": "Sync prompt copied — paste it in WorkBuddy chat",
 
   // ---- Support card inside the update dialog ----
   "wbSettings.support.title": "Support Buddy Switch",

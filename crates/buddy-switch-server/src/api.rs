@@ -8064,6 +8064,8 @@ mod tests {
                 "model_efforts",
                 // ★ issue #129：账号故障时自动切换（WB / Trae / Qoder 三份配置同名）。
                 "auto_failover",
+                // ★ 本地补丁（owner）：裸 401/403 后整池冷却时长。
+                "auth_reject_pool_cooldown_ms",
             ])
         );
 

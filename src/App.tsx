@@ -96,6 +96,7 @@ import { parseScope, readLastScope, type Scope, scopeOf, scopeParts, selectHomeS
 import { isScopeUnified, normalizeRegion, useScope } from "@/lib/use-scope";
 import { useTraeVariant } from "@/lib/use-trae-variant";
 import { useCreditAutoRefresh } from "@/lib/use-credit-auto-refresh";
+import { useDesktopGuardRefresh } from "@/lib/use-desktop-guard-refresh";
 import { useWorkbuddyStatusRefresh } from "@/lib/use-workbuddy-status-refresh";
 import { useAccountsStore } from "@/stores/accounts";
 import { useGatewayStore } from "@/stores/gateway";
@@ -854,6 +855,7 @@ function Layout() {
 
   useCreditAutoRefresh();
   useWorkbuddyStatusRefresh();
+  useDesktopGuardRefresh();
 
   /* P6 全局键 —— 判据沿用 `AccountsPage` 的输入框豁免（`INPUT` / `TEXTAREA` / 可编辑区
      聚焦时不劫持，§1.10）。两个键都只在**非输入态**生效，避免与打字冲突。 */

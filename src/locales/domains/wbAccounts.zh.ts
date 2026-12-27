@@ -112,6 +112,12 @@ export const zh = {
   "wbAccounts.card.notCheckedIn": "今日未签到",
   "wbAccounts.card.needRelogin": "需重新登录",
   "wbAccounts.card.tokenExpired": "凭据已过期",
+  // 桌面独占守卫：与 WorkBuddy 桌面端同号的账号被冻结，不参与账号池轮换（desktop_guard.rs）。
+  "wbAccounts.card.desktopConflict": "与 WorkBuddy 冲突",
+  "wbAccounts.card.desktopConflictHint":
+    "该账号正由 WorkBuddy 桌面端登录。两边共用同一登录态会触发令牌吊销，因此已排除出账号池轮换，也不参与签到、保活与积分查询。",
+  "wbAccounts.card.desktopQuarantineHint":
+    "该账号处于隔离态：不参与账号池轮换，也不参与刷新与后台任务。",
   // 「优先」——原型 `.acct-chips` 里是**带文字**的 `badge info`（`:2508`），
   // 此前我们只摆一枚星形图标，与原型不同。
   "wbAccounts.card.priority": "优先",
@@ -143,6 +149,15 @@ export const zh = {
   "wbAccounts.card.metric.todayTokens": "今日",
   // 第三格原型是**无标签的相对时间**；标签与绝对时刻改挂 `title`。
   "wbAccounts.card.metric.lastUsedTip": "最后使用 {time}",
+  // 凭据续期节奏提示（卡片指标行下方一行小字）：上次刷新时间 + 下次自动续期时间，
+  // 让用户知道到点会自动续期，不必反复手点「刷新 Token」。
+  "wbAccounts.card.credential.lastRefreshed": "上次刷新 {time}",
+  "wbAccounts.card.credential.nextAutoRenew": "下次自动续期 ≥{time}",
+  "wbAccounts.card.credential.desktopManaged": "由桌面端续期（BS 不刷）",
+  "wbAccounts.card.credential.stopped": "已停止自动续期，需重新登录",
+  "wbAccounts.card.credential.tip": "Access Token 到期 {access} · Refresh Token 到期 {refresh}。到点会自动续期，未到点不需要手动点「刷新 Token」。",
+  // 绑定手机号（已脱敏：前 3 后 4，中间 4 位 *）：卡片头部身份行下方的标记。
+  "wbAccounts.card.phone.label": "手机 {phone}",
   // 「今日 Token」= 下界（网关日志已到保留上限）时的前缀；`{value}` 已含紧凑计数（如 42.1K）。
   "wbAccounts.card.metric.atLeast": "≥{value}",
   // 「今日 Token」明细（tooltip）：客户端自身 CLI 用量 / 经本网关的用量，各自 输入·输出。
@@ -192,6 +207,8 @@ export const zh = {
   "wbAccounts.card.creditFailed": "积分查询失败",
   // issue #332：暂停自动任务的账号不探测、不换票，余额显示为「未知」而不是报错或 0。
   "wbAccounts.card.creditPausedUnknown": "已暂停自动任务 · 余额未知",
+  // BS 自身限流保护拦截：黄色警告，不是账号吊销。
+  "wbAccounts.card.localRiskGate": "BS 限流保护（非账号故障）",
   "wbAccounts.card.addPlaintextAccount": "用 OAuth 扫码添加",
   "wbAccounts.card.importLocal": "从客户端导入覆盖",
   "wbAccounts.card.creditPackFallback": "积分包",

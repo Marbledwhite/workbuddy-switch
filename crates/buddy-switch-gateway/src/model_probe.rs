@@ -714,7 +714,13 @@ impl ProbeTarget {
             ProbeTarget::Wb(state, region) => {
                 let realm = realm_of(*region);
                 // 与账号库对齐 —— 否则「刚导入、还没发过请求」的账号不在池里，探测会漏掉它们。
-                let accounts = account::load_accounts_for(*region);
+                // 桌面独占（冻结）的账号不参与探针。
+                let accounts: Vec<Value> = account::load_accounts_for(*region)
+                    .into_iter()
+                    .filter(|a| {
+                        !buddy_switch_core::modules::desktop_guard::is_account_frozen(*region, a)
+                    })
+                    .collect();
                 let mut pool = state.pool.write().await;
                 pool.sync_accounts(&accounts, Some(realm));
                 pool.entries()
@@ -885,7 +891,10 @@ async fn adopt_wb(
     let realm = realm_of(region);
     let mut pool = state.pool.write().await;
     // 与账号库再对齐一次（探测期间用户可能导入/删了账号）。
-    let accounts = account::load_accounts_for(region);
+    let accounts: Vec<Value> = account::load_accounts_for(region)
+        .into_iter()
+        .filter(|a| !buddy_switch_core::modules::desktop_guard::is_account_frozen(region, a))
+        .collect();
     pool.sync_accounts(&accounts, Some(realm));
     let (mut added, mut cleared) = (0usize, 0usize);
     let mut records: Vec<ProbeAdoptRecord> = Vec::new();
@@ -1292,6 +1301,10 @@ async fn probe_cell_wb(state: &GatewayState, region: Region, uid: &str, model: &
     // ① 信封凭据送进网关会被折成**空 `Bearer`** ⇒ 上游必回 401，那是假阴性。
     if account::is_envelope(&acc, "access_token") {
         return skipped("凭据是加密信封，无法直接调用");
+    }
+    // 桌面独占（冻结）的账号不参与探针，避免用桌面端正在持有的凭据发请求。
+    if buddy_switch_core::modules::desktop_guard::is_account_frozen(region, &acc) {
+        return skipped("账号由 WorkBuddy 桌面端独占（已冻结）");
     }
     // ② 空 / 缺失 token 同样会发出 `Authorization: Bearer `（空）—— 方案 §8.6 的红线。
     //    真实流量那条路会因选号失败提前退出，探测是自己造请求，必须在这里拦。

@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
-use crate::modules::account::{account_display_name, load_accounts_for};
+use crate::modules::account::account_display_name;
 use crate::modules::config::{authed_json_request_for, load_checkin_config, now_ms};
 use crate::modules::cst::{cst_date_str, cst_yesterday_str};
 use crate::modules::refresh::ensure_fresh_token_for;
@@ -466,7 +466,7 @@ pub async fn run_activity_cycle_for_filtered(
     let cfg = load_schedule_config();
     let count = cfg.activity_report_count.max(1);
     let checkin_cfg = load_checkin_config();
-    let accounts = load_accounts_for(region);
+    let accounts = crate::modules::desktop_guard::load_active_accounts_for(region);
     if accounts.is_empty() {
         return json!({"status": "no_accounts", "region": region.as_str()});
     }
