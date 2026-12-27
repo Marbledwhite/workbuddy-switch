@@ -1857,6 +1857,19 @@ function RegionPanel({ region }: { region: Region }) {
     const travel = travelMap[account.id];
     return (
       <div className="flex flex-wrap items-center gap-1">
+        {account.desktopGuard && (
+          <Badge
+            variant="warning"
+            className="rounded-md px-1.5 py-0 text-[11px] font-medium"
+            title={t(
+              account.desktopGuard === "quarantine"
+                ? "wbAccounts.card.desktopQuarantineHint"
+                : "wbAccounts.card.desktopConflictHint",
+            )}
+          >
+            {t("wbAccounts.card.desktopConflict")}
+          </Badge>
+        )}
         {checkedIn !== undefined && (
           <Badge
             variant={checkedIn ? "success" : "secondary"}

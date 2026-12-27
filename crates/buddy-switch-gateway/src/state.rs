@@ -135,6 +135,17 @@ pub struct GatewayConfig {
     /// ⚠️ 客户端在网关状态初始化时构建一次 ⇒ **改本项需重启应用生效**。
     #[serde(default, alias = "upstreamViaProxy")]
     pub upstream_via_proxy: bool,
+    /// ★ 本地补丁（owner）：裸 401/403（凭据被上游拒绝）后的**整池暂停**时长（毫秒，默认 15 分钟；`0` = 关闭）。
+    ///
+    /// 上游对「同一出口 IP + 同一客户端身份 + 同批新登录会话」常整组吊销：2026-12-27 01:24
+    /// 实测三号 35 秒内依次 401。此时逐账号冷却 + 换号重试只会把剩下健康的号一起试死，
+    /// 所以改为暂停整池转发：期间不选号、不换号、不向上游发请求。
+    #[serde(default = "default_auth_reject_pool_cooldown_ms", alias = "authRejectPoolCooldownMs")]
+    pub auth_reject_pool_cooldown_ms: i64,
+}
+
+fn default_auth_reject_pool_cooldown_ms() -> i64 {
+    15 * 60 * 1000
 }
 
 impl Default for GatewayConfig {
@@ -159,6 +170,7 @@ impl Default for GatewayConfig {
             max_context: true,
             model_efforts: std::collections::HashMap::new(),
             upstream_via_proxy: false,
+            auth_reject_pool_cooldown_ms: default_auth_reject_pool_cooldown_ms(),
         }
     }
 }
@@ -340,7 +352,10 @@ pub fn sync_pool_with_accounts(pool: &mut Pool) {
         pool.sync_accounts(&account::load_accounts_for(region), Some(realm));
         // 按 scope 替换（`sync_exclusions` 只动该 scope 的条目），两个 region 各一次正好覆盖全池。
         let scope = crate::routes::relay::scope_key(region);
-        pool.sync_exclusions(scope, &crate::pool::exclusions::load_for(scope));
+        let mut exclusions = crate::pool::exclusions::load_for(scope);
+        // 桌面独占守卫：冻结账号并入内存排除表（不改用户显式排除文件）。
+        buddy_switch_core::modules::desktop_guard::merge_into_exclusions(region, &mut exclusions);
+        pool.sync_exclusions(scope, &exclusions);
     }
 }
 
@@ -428,6 +443,9 @@ pub struct GatewayState {
     /// 之所以在构造时算一次而不是每次读配置：axum 的 `DefaultBodyLimit` 是 **layer**，
     /// 只在 router 构建期生效，因此本项天然是**启动期配置**。
     pub body_limit_bytes: usize,
+    /// ★ 本地补丁（owner）：裸 401/403 后的**整池冷却**截止时刻（毫秒，按区域）。
+    /// 进程内内存态：重启即清空（与模型闸门同一纪律，不留陈旧暂停）。
+    pub auth_reject_cooldown_until: Arc<RwLock<HashMap<Region, i64>>>,
 }
 
 impl GatewayState {
@@ -529,7 +547,38 @@ impl GatewayState {
             prompt_error,
             last_error: Arc::new(RwLock::new(None)),
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
+            auth_reject_cooldown_until: Arc::new(RwLock::new(HashMap::new())),
         }
+    }
+
+    /// 整池冷却的剩余毫秒（`0` = 未暂停）。
+    pub async fn auth_reject_remaining_ms(&self, region: Region, now_ms: i64) -> i64 {
+        self.auth_reject_cooldown_until
+            .read()
+            .await
+            .get(&region)
+            .map(|until| until.saturating_sub(now_ms).max(0))
+            .unwrap_or(0)
+    }
+
+    /// 记录一次裸 401/403：整池暂停至 `now + cooldown_ms`（不缩短已有更长期限）。
+    /// 返回新的截止时刻；`cooldown_ms <= 0` 表示关闭本机制，返回 `None`。
+    pub async fn trip_auth_reject_cooldown(
+        &self,
+        region: Region,
+        now_ms: i64,
+        cooldown_ms: i64,
+    ) -> Option<i64> {
+        if cooldown_ms <= 0 {
+            return None;
+        }
+        let until = now_ms.saturating_add(cooldown_ms);
+        let mut guard = self.auth_reject_cooldown_until.write().await;
+        let slot = guard.entry(region).or_insert(0);
+        if *slot < until {
+            *slot = until;
+        }
+        Some(*slot)
     }
 
     /// 记下「最近一次请求失败」的可读原因（管理面 `last_error`）。
@@ -798,6 +847,8 @@ mod tests {
             "model_efforts",
             // 上游是否走系统代理（默认 false = 直连，见字段文档）
             "upstream_via_proxy",
+            // ★ 本地补丁（owner）：裸 401/403 后整池冷却时长
+            "auth_reject_pool_cooldown_ms",
         ]
         .into_iter()
         .collect();

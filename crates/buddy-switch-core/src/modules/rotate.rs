@@ -277,7 +277,7 @@ pub async fn run_rotate_cycle() -> Value {
         .max(0.0);
 
     // 拉取所有账号积分
-    let accounts = account::load_accounts();
+    let accounts = crate::modules::desktop_guard::load_active_accounts();
     let mut candidates: Vec<Candidate> = Vec::with_capacity(accounts.len());
     for acc in &accounts {
         let credit = credits::get_credit_expiry(acc).await;

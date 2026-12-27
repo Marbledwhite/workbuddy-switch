@@ -294,6 +294,22 @@ fn adopt_newer_client_credential(account: &Value, candidate: &ClientCredential) 
     Some(updated)
 }
 
+/// 账号库凭据是否已经与客户端当前最新一代**对齐**（同一枚令牌）。
+///
+/// 与 `adopt_newer_client_credential` 不同：这里不要求「更晚」，只要就是同一代即可
+/// （例如守卫在冻结期间已把客户端新代只读镜像进账号库）。客户端文件读不到 / 解不开
+/// 信封 / uid 不匹配一律返回 false —— 确认不了就当作未对齐。
+fn client_credential_aligned_with_account(region: Region, account: &Value) -> bool {
+    let Some(candidate) = latest_client_credential_for(region, account) else {
+        return false;
+    };
+    let same_rt = account.get("refresh_token").and_then(Value::as_str)
+        == Some(candidate.refresh_token.as_str());
+    let same_at = account.get("access_token").and_then(Value::as_str)
+        == Some(candidate.access_token.as_str());
+    same_rt || same_at
+}
+
 /// 刷新前先回捕本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）里同一 uid 的更新代次。
 ///
 /// 返回 `Some(updated_account)` 时调用方应直接落盘并**跳过本次网络刷新**。
@@ -793,6 +809,12 @@ pub async fn refresh_account_token_for(
     account: Value,
     trigger: RefreshTrigger,
 ) -> Value {
+    // ★ 桌面独占守卫：同一账号同一时刻只允许一个刷新者。桌面端在线且当前
+    //   登录本账号（或账号被隔离）时，BS 绝不发起刷新请求，避免与桌面端的
+    //   refresh token 轮换冲突触发上游 12153 吊销整个 token 家族。
+    if crate::modules::desktop_guard::should_block_refresh(region, &account) {
+        return account;
+    }
     // 闸门键取**调用方快照**里的身份（此刻账号库可能还没写入该账号）。
     let identity = account_identity(&account);
     let gate = refresh_gate(region, &identity);
@@ -815,6 +837,12 @@ pub async fn refresh_account_token_for(
     //   下面每条返回路径都会尝试将刷新结果更新到现有账号记录，而 `account`
     //   此刻已经是解锁后的值 —— 所以网络刷新失败也不会把解出来的明文丢掉。
     account = try_unlock(region, account);
+    let handoff_uid = account
+        .get("uid")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let handoff_since = crate::modules::desktop_guard::handoff_pending_since(region, &handoff_uid);
     // ★ issue #313：刷新前先看本机客户端（WorkBuddy / CodeBuddy IDE / VS Code 扩展）
     //   是否已为同一 uid 轮换出更新一代。有就直接回捕并落盘，不再拿旧代 refresh_token 打上游
     //   （同机多端共用一条令牌族，任何一端多刷一次都可能触发 reuse detection → 12153）。
@@ -834,7 +862,30 @@ pub async fn refresh_account_token_for(
                 region.as_str()
             ),
         );
+        if handoff_since.is_some() {
+            crate::modules::desktop_guard::clear_handoff_pending(region, &handoff_uid);
+        }
         return reconciled;
+    }
+    // ★ 解冻首轮交接（v2 补充）：桌面端独占期间可能已轮换出更新一代，而守卫的只读镜像
+    //   未必赶上（信封解不开 / 桌面端退出前最后一轮没落盘 / 退出后 0.7 秒就解冻刷新）。
+    //   此标记未清前，BS 必须先确认「账号库凭据 == 客户端当前那一代」才允许刷新；
+    //   确认不了就跳过本轮，绝不拿可能已作废的旧 refresh_token 打上游（否则 12153 吊销整族）。
+    if let Some(handoff_since) = handoff_since {
+        // 冻结之后用户重新登录 / 导入过该账号（refreshedAt 更新）：手里已是新的一条
+        // 独立令牌链，与桌面端旧代无关，直接放行并清除标记。
+        let renewed_after_freeze = account
+            .get("refreshedAt")
+            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .is_some_and(|refreshed| refreshed > handoff_since);
+        if renewed_after_freeze || client_credential_aligned_with_account(region, &account) {
+            crate::modules::desktop_guard::clear_handoff_pending(region, &handoff_uid);
+        } else {
+            account["refresh_transient_error"] = json!(
+                "桌面端交接尚未确认：账号库凭据未对齐本机客户端最新一代，本轮跳过刷新（不拿旧 refresh_token 打上游）；待客户端落盘新代或在 BS 里「从客户端导入」后自动继续"
+            );
+            return account;
+        }
     }
     // ★ issue #317：已被上游吊销、且仍持有同一枚作废 rt 的账号，在退避窗口内不再拿
     //   同一枚旧 rt 反复打上游（现场为每 30 分钟重试一次、单账号 59~64 条 revoked）。
@@ -1165,6 +1216,9 @@ pub async fn refresh_account_token_for(
     }
     let on_disk = account.clone();
     persist_refresh_result(region, &mut account, &refresh_snapshot, &on_disk);
+    // 桌面端离线时的「标记账号」：BS 刷新成功后回写桌面认证文件，保证桌面端下次
+    // 启动拿到最新凭据（否则旧 refresh token 再刷新会撞 reuse 检测 12153）。
+    let _ = crate::modules::desktop_guard::sync_back_to_desktop_auth(region, &account);
     // Windows 不执行 apiKeyHelper；当前 CLI 账号刷新后同步 settings env。
     // 同步失败不阻断 WorkBuddy 保活；状态接口会根据 settings 与账号库是否
     // 一致显示“待同步”，避免把认证配置错误混入账号数据。
@@ -1208,6 +1262,9 @@ pub async fn ensure_fresh_token_for(
             let mut reconciled = reconciled;
             let on_disk = reconciled.clone();
             persist_refresh_result(region, &mut reconciled, &expected, &on_disk);
+            if let Some(uid) = reconciled.get("uid").and_then(Value::as_str) {
+                crate::modules::desktop_guard::clear_handoff_pending(region, uid);
+            }
             return reconciled;
         }
         return account;
@@ -1260,7 +1317,7 @@ pub async fn run_keepalive_cycle_for_filtered(
         .get("keepalive_days")
         .and_then(|v| v.as_i64())
         .unwrap_or(0);
-    let accounts = load_accounts_for(region);
+    let accounts = crate::modules::desktop_guard::load_active_accounts_for(region);
     let total = accounts.len();
     let mut results: Vec<Value> = Vec::new();
     for mut acc in accounts {
@@ -1293,6 +1350,9 @@ pub async fn run_keepalive_cycle_for_filtered(
             let mut reconciled = reconciled;
             let on_disk = reconciled.clone();
             persist_refresh_result(region, &mut reconciled, &stored_snapshot, &on_disk);
+            if let Some(uid) = reconciled.get("uid").and_then(Value::as_str) {
+                crate::modules::desktop_guard::clear_handoff_pending(region, uid);
+            }
             let store_error = reconciled
                 .get("refresh_store_error")
                 .and_then(Value::as_str)

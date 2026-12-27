@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="Platforms" src="https://img.shields.io/badge/Platforms-macOS_%7C_Windows_%7C_Linux-2ea043" />
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=Latest" /></a>
+  <a href="https://github.com/Marbledwhite/workbuddy-switch/releases/latest"><img alt="Latest" src="https://img.shields.io/github/v/release/Marbledwhite/workbuddy-switch?label=Latest" /></a>
   <a href="./LICENSE"><img alt="License" src="https://img.shields.io/badge/License-PolyForm_Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/Marbledwhite/workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Marbledwhite/workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -24,6 +24,9 @@
 # Buddy Switch
 
 A **local-first** multi-account workbench: it gathers accounts from four product lines — **WorkBuddy / CodeBuddy / TraeWork / Qoder** — and **6 scopes** into one place. QR / device-code sign-in, one-click login-state switching, check-in and credits, usage analytics, session-replica syncing — plus exposing your model quota to other local AI tools through OpenAI / Anthropic compatible endpoints.
+
+> [!IMPORTANT]
+> **Unofficial fork.** Based on [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main`, this fork adds a **desktop-owner guard v2** (freeze the matching account while the WorkBuddy desktop client is online, preventing dual-refresh `12153` revocation) and **gateway hardening** (rate guarding, pool-wide pause on bare 401/403, admission bypass for check-in/credits), plus amber warning styling. Not affiliated with or endorsed by Tencent / WorkBuddy / CodeBuddy / TraeWork / Qoder or NextAgentX. For personal learning and managing accounts you own only; no commercial use or abuse. Read [DISCLAIMER.md](./DISCLAIMER.md), [SECURITY.md](./SECURITY.md) and [CHANGELOG.md](./CHANGELOG.md) before use.
 
 |  |  |
 | --- | --- |
@@ -189,7 +192,7 @@ flowchart TB
 
 | Form | How to get it | Notes |
 | --- | --- | --- |
-| **Desktop app** | Download from [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; recommended for daily use |
+| **Desktop app** | Download from [this fork's Releases](https://github.com/Marbledwhite/workbuddy-switch/releases/latest) or [upstream Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; this fork adds the owner-guard v2 and gateway hardening |
 | **webui** | [CLI binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP |
 | **Docker** | Pull the prebuilt image `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
 | **Online demo** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | Read-only demo; accounts and usage are fictional |
@@ -429,7 +432,7 @@ The full index lives in [docs/README.md](docs/README.md) — split by lifecycle:
 
 | | |
 | --- | --- |
-| 🐞 **Report a bug** | Include the version and a screenshot of the log: [open an issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
+| 🐞 **Report a bug** | Include the version and a redacted log: [open an issue](https://github.com/Marbledwhite/workbuddy-switch/issues/new) (report upstream bugs to upstream) |
 | 🧩 **Add a platform** | Platform differences are declared once in `src/lib/platforms/registry.ts` and `product.rs`; page components stay untouched. |
 | 🌍 **Fix translations** | UI copy lives in `src/locales/domains/*.zh.ts` ↔ `*.en.ts`; corrections to the eight READMEs are welcome too. |
 | 📸 **Refresh screenshots** | One command re-shoots every light/dark image — see the header of `scripts/gen-readme-shots.mjs`. |
@@ -452,22 +455,11 @@ These are independent projects in the same ecosystem. There is no affiliation, p
 
 ## Support this project
 
-Buddy Switch is free, open source, and licensed for noncommercial use only. If it saves you a few minutes a day, you can buy the author a drink:
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/donate-wechat.png" alt="WeChat Pay QR code" width="220" /><br /><sub>WeChat Pay</sub></td>
-    <td align="center"><img src="docs/images/donate-alipay.jpg" alt="Alipay QR code" width="220" /><br /><sub>Alipay</sub></td>
-  </tr>
-</table>
-
-Or support via **[Afdian](https://ifdian.net/a/NextAgentX)**.
-
-No money needed either: **starring the repo** helps just as much — it is the main reason this project keeps getting maintained.
-
-> **Donations are unrelated to functionality**: every feature is the same for everyone, and donating **does not unlock, affect or change** any feature or licence. Donations are voluntary gifts: not a purchase, subscription, paid service, commercial licence or support commitment, and they create no consideration of any kind; donating buys no priority response, custom development or extra entitlement. Licensing and terms of use remain governed solely by [LICENSE](./LICENSE) — see [License](#license).
+This repository is an **unofficial fork** with no donations, commercial support, or SLA. If it helps you, please star or support the **upstream authors** at <https://github.com/NextAgentX/qoder-trae-workbuddy-switch>. Upstream features, docs, and licensing notes apply to the base part of this fork.
 
 ## Disclaimer
+
+This fork also ships **[DISCLAIMER.md](./DISCLAIMER.md)** (fork-specific: unofficial, not affiliated with upstream or any product vendor, personal/own-account use only, no credentials included, no abuse or commercial use).
 
 Full text in **[docs/policies/DISCLAIMER.en.md](docs/policies/DISCLAIMER.en.md)** ([简体中文](docs/policies/DISCLAIMER.md)), seven sections: unofficial third-party tool; terms of service and compliance; data writes and backups; risks of automated behaviour; API gateway exposure; provided "as is"; restrictions on use (no commercial use, no resale or sharing of quota). Using the project means you have read and agree to them; if not, stop using it and uninstall.
 

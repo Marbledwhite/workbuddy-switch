@@ -551,16 +551,10 @@ async fn post_with_account_tenant_policy(
     include_tenant_headers: bool,
 ) -> Value {
     let uid = account.get("uid").and_then(Value::as_str).unwrap_or("");
-    let _risk_permit = match crate::modules::risk_control::admit_platform_request(
-        "workbuddy",
-        region.as_str(),
-        uid,
-    )
-    .await
-    {
-        Ok(permit) => permit,
-        Err(error) => return json!({"code": -3, "message": format!("风控准入拦截：{error}")}),
-    };
+    // ★ 积分 / 用量查询不经过请求风控准入：并发 / RPM 限制只用于网关对话流量。
+    //   否则网关满载或启动并发查询时，积分查询会被自己的限流拦下，界面显示
+    //   「风控准入拦截：…… concurrency limit」红字，像账号被吊销。401/429 结果
+    //   仍由下方 record_platform_response 记录并进入冷却状态。
     let headers = resource_auth_headers(account, request_origin(url), include_tenant_headers);
     // POST 结果不确定时不自动重放；账号共用网关出口，不读取旧账号代理映射。
     let response = http_request(url, "POST", Some(body), Some(&headers)).await;
@@ -1151,6 +1145,17 @@ fn paused_unknown_result(account: &Value, error: Option<String>) -> Value {
 
 /// 按 region 查询单账号的积分资源及到期时间。
 pub async fn get_credit_expiry_for(region: Region, account: &Value) -> Value {
+    // 桌面独占守卫：冻结账号不查积分（上游凭据正由桌面端持有）。
+    if crate::modules::desktop_guard::is_account_frozen(region, account) {
+        return json!({
+            "ok": false,
+            "accountId": account.get("id").cloned().unwrap_or(Value::Null),
+            "accountName": account_display_name(account),
+            "error": "该账号当前由 WorkBuddy 桌面端独占（已冻结），BuddySwitch 跳过积分查询",
+            "reason": "desktop_owned",
+        });
+    }
+
     let paused = automation_paused(account);
 
     // ★ issue #346：暂停账号不再入口无条件短路。凭据可用（明文、未过期、非信封）时

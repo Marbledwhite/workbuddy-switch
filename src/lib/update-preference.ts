@@ -18,7 +18,7 @@
  * ## 默认「开」
  *
  * 缺失键 ⇒ `true`。这是**改这个开关之前就有的行为**（`AppFooter` 原本挂载即查一次、
- * 之后每 30 分钟一次），默认值必须与它一致，否则老用户升级后升级提示会**静默消失**。
+ * 之后定期一次（v2 守卫版为 6 小时）），默认值必须与它一致，否则老用户升级后升级提示会**静默消失**。
  *
  * ## 读取 / 写入是纯函数
  *
@@ -30,8 +30,8 @@ import { useCallback, useSyncExternalStore } from "react";
 /** `localStorage` 键。`v1` 前缀：将来语义若变可换键而不破坏旧值（同 `scope.ts` 惯例）。 */
 export const AUTO_CHECK_UPDATE_KEY = "buddy-switch:v1:auto-check-update";
 
-/** 检查间隔：原型这一行的说明就是「每 30 分钟检查一次」（`buddy-switch-prototype.html:4459`）。 */
-export const AUTO_CHECK_UPDATE_INTERVAL_MS = 30 * 60 * 1000;
+/** 检查间隔：原为 30 分钟（原型 `buddy-switch-prototype.html:4459`），v2 守卫版改为 6 小时，减少对 GitHub 的轮询。 */
+export const AUTO_CHECK_UPDATE_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 /**
  * 读取偏好。**缺失 ⇒ `true`**（默认开，与改开关前的行为一致）；

@@ -68,7 +68,8 @@ pub async fn set(
 
     // ② 刷新池内快照 —— 立刻生效，不等下一次请求。
     {
-        let snapshot = exclusions::load_for(scope);
+        let mut snapshot = exclusions::load_for(scope);
+        buddy_switch_core::modules::desktop_guard::merge_into_exclusions(region, &mut snapshot);
         let mut pool = state.pool.write().await;
         pool.sync_exclusions(scope, &snapshot);
     }

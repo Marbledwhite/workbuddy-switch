@@ -22,6 +22,7 @@ import { demoModeEnabled } from "@/lib/demo-mode";
 import { displayText } from "@/lib/display-text";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
 import { describePoolStatus } from "@/lib/pool-status";
+import { isLocalRiskGateError } from "@/lib/risk-gate";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
 import type { AccountMeta, AccountTokenTodayEntry, CreditExpiry, TravelStatus } from "@/lib/types";
@@ -527,6 +528,8 @@ export function AccountCard({ account, onDelete, onCheckin, onRefresh, onRefresh
   const name = displayText(account.nickname) || displayText(account.uid) || t("wbAccounts.card.unnamed");
   const expired = typeof account.expiresAt === "number" && account.expiresAt < Date.now();
   const identity = accountIdentity(account);
+  /** 绑定手机号（后端已脱敏，如 `138****0000`）；拿不到则整行不渲染。 */
+  const phone = displayText(account.phone);
   const avatarClass = avatarTone(name);
 
 /**
@@ -608,6 +611,45 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
     credit?.ok && typeof credit.totalRemaining === "number" ? credit.totalRemaining : null;
   /** 「最后使用」：仅当有真实的 `lastUsedAt`（epoch 毫秒）才渲染该项；否则整项省略。 */
   const lastUsedAt = typeof account.lastUsedAt === "number" && account.lastUsedAt > 0 ? account.lastUsedAt : null;
+
+  /**
+   * 凭据续期节奏提示（卡片直显，免得用户反复手点「刷新 Token」）。
+   *
+   * - 上次刷新：account.refreshedAt（后端 `refresh_account_token_for` 落盘的时间戳）。
+   * - 下次自动续期：refreshedAt + 20h —— 与 core `refresh.rs::MIN_AUTO_REFRESH_INTERVAL_MS`
+   *   同值（保活周期最短间隔 20h；实际触发由每日保活循环决定，只会晚不会早，故文案用 ≥）。
+   * - 冻结给桌面端的账号由桌面端自己续期，BS 不刷；needsRelogin 的账号已停止自动续期。
+   */
+  const AUTO_KEEPALIVE_MIN_GAP_MS = 20 * 3600 * 1000;
+  const refreshedAt =
+    typeof account.refreshedAt === "number" && account.refreshedAt > 0 ? account.refreshedAt : null;
+  const nextAutoRenewAt = refreshedAt !== null ? refreshedAt + AUTO_KEEPALIVE_MIN_GAP_MS : null;
+  const credentialRow =
+    refreshedAt === null ? null : (
+      <div
+        className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[11px] text-muted-foreground tabular-nums"
+        title={t("wbAccounts.card.credential.tip", {
+          access: formatAbsoluteTime(typeof account.expiresAt === "number" ? account.expiresAt : null),
+          refresh: formatAbsoluteTime(
+            typeof account.refreshExpiresAt === "number" ? account.refreshExpiresAt : null,
+          ),
+        })}
+      >
+        <span>
+          {t("wbAccounts.card.credential.lastRefreshed", { time: formatAbsoluteTime(refreshedAt) })}
+        </span>
+        <span aria-hidden>·</span>
+        <span>
+          {account.needsRelogin
+            ? t("wbAccounts.card.credential.stopped")
+            : account.desktopGuard
+              ? t("wbAccounts.card.credential.desktopManaged")
+              : t("wbAccounts.card.credential.nextAutoRenew", {
+                  time: formatAbsoluteTime(nextAutoRenewAt),
+                })}
+        </span>
+      </div>
+    );
 
   /* ★ 指标行 —— 逐项对齐原型 `.acct-metrics`（`demo.css:341-342`：
      `display:flex; gap:14px; font-size:11.5px; color:var(--muted-fg)`，**不换行**、无下边距）：
@@ -825,6 +867,21 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
     <>
       {/* 顺序照原型 `.acct-chips`（`buddy-switch-prototype.html:2505-2508`）：
           `使用中 N 个工具` → `状态` → `X 积分 N 天后过期` → `优先`。 */}
+      {/* 桌面独占守卫：与 WorkBuddy 桌面端同号 → 被冻结、不参与账号池轮换。
+          放在最前：它是「这张卡当前不能用」的首要原因，不能被其他状态压掉。 */}
+      {account.desktopGuard && (
+        <Badge
+          variant="warning"
+          className={chipClass}
+          title={t(
+            account.desktopGuard === "quarantine"
+              ? "wbAccounts.card.desktopQuarantineHint"
+              : "wbAccounts.card.desktopConflictHint",
+          )}
+        >
+          <Ban /> {t("wbAccounts.card.desktopConflict")}
+        </Badge>
+      )}
       {activeProductCount >= 2 && (
         <Badge variant="info" className={chipClass}>
           <CircleCheck /> {t("wbAccounts.card.toolsInUse", { n: activeProductCount })}
@@ -1264,6 +1321,14 @@ const workbuddyControl = workbuddyActive ? (
           <div className="min-w-0 flex-1">
             <h3 className="truncate text-[13px] font-semibold" title={name}>{name}</h3>
             <p className="truncate text-[11px] text-muted-foreground" title={identity}>{identity}</p>
+            {phone && (
+              <p
+                className="truncate text-[11px] text-muted-foreground tabular-nums"
+                title={t("wbAccounts.card.phone.label", { phone })}
+              >
+                {t("wbAccounts.card.phone.label", { phone })}
+              </p>
+            )}
           </div>
           {currentLoginBadge}
         </div>
@@ -1279,6 +1344,7 @@ const workbuddyControl = workbuddyActive ? (
         {/* ★ 指标行（原型 `.acct-metrics` :2510）：徽章之下、积分明细之上的一行小字。
             始终渲染 —— 积分未就绪时显示「—」，不闪不藏。 */}
         {metricsRow}
+        {credentialRow}
         {creditLoading ? (
           <div className="flex items-center gap-2 py-3 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t("wbAccounts.card.loadingCredits")}</div>
         ) : !credit ? (
@@ -1332,6 +1398,15 @@ const workbuddyControl = workbuddyActive ? (
                       </Button>
                     </div>
                   )}
+            </div>
+          ) : isLocalRiskGateError(credit.error) ? (
+            /* BS 自身规则拦截（限流 / 并发 / 临时冷却）⇒ 黄色警告，不是账号吊销的红色。 */
+            <div className="flex min-w-0 items-center gap-2 py-3 text-sm text-warning" title={credit.error}>
+              <ShieldAlert className="size-4 shrink-0" />
+              <span className="min-w-0 truncate">
+                {t("wbAccounts.card.localRiskGate")}
+                {credit.error ? `：${credit.error}` : ""}
+              </span>
             </div>
           ) : (
             <div className="flex min-w-0 items-center gap-2 py-3 text-sm text-destructive" title={credit.error}>

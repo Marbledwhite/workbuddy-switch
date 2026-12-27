@@ -622,6 +622,28 @@ pub fn import_from_auth_file_for(region: Region) -> Option<Value> {
     }
 }
 
+/// 从已读出的认证 JSON 构造账号对象（并尽力解开 at-rest 信封）。
+///
+/// 供 [`crate::modules::desktop_guard`] 只读镜像桌面端认证文件用：**不写认证文件、
+/// 不发起网络刷新**，只把最新 token 快照交给守卫合并回账号库。
+pub fn import_from_auth_root_for(region: Region, root: Value) -> Option<Value> {
+    let account = imported_account_from_root(root)?;
+    if !crate::modules::at_rest::is_unlockable(&account) {
+        return Some(account);
+    }
+    match crate::modules::at_rest::unlock_account_for(region, &account) {
+        Ok(Some(unlocked)) => Some(unlocked),
+        Ok(None) => Some(account),
+        Err(error) => {
+            eprintln!(
+                "[at-rest] 信封凭据未解锁（{}）：{error}；保留信封",
+                error.code()
+            );
+            Some(account)
+        }
+    }
+}
+
 /// 从**文本**导入账号（粘贴凭据，issue #62）。
 ///
 /// 与 [`import_from_auth_file_for`] 共用**同一条解析与解锁链**，差别只在数据源：

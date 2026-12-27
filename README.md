@@ -11,9 +11,9 @@
 
 <p align="center">
   <img alt="平台" src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux-2ea043" />
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/NextAgentX/qoder-trae-workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
+  <a href="https://github.com/Marbledwhite/workbuddy-switch/releases/latest"><img alt="最新版本" src="https://img.shields.io/github/v/release/Marbledwhite/workbuddy-switch?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC" /></a>
   <a href="./LICENSE"><img alt="许可" src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF-PolyForm%20Noncommercial-4c8bf5" /></a>
-  <a href="https://github.com/NextAgentX/qoder-trae-workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/NextAgentX/qoder-trae-workbuddy-switch?style=social" /></a>
+  <a href="https://github.com/Marbledwhite/workbuddy-switch/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/Marbledwhite/workbuddy-switch?style=social" /></a>
 </p>
 
 <p align="center">
@@ -22,6 +22,9 @@
 </p>
 
 一个**本地运行**的多账号工作台：把 **WorkBuddy / CodeBuddy / TraeWork / Qoder** 四条产品线、**6 个作用域**的账号收在一处——扫码登录、一键切号、签到与积分、用量统计、会话副本同步，并把模型额度以 OpenAI / Anthropic 兼容接口开放给本机其它 AI 工具。所有数据只放在你自己的机器上。
+
+> [!IMPORTANT]
+> **非官方修改版（Unofficial fork）**：本仓库基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) 的 `main`，额外加入**桌面独占守卫 v2**（WorkBuddy 客户端在线时冻结对应账号，避免双端刷新同一 token 导致 `12153` 吊销）与**网关加固**（限速、裸 401/403 整池暂停、签到/积分绕过限速准入）、界面警告色分级。与 Tencent / WorkBuddy / CodeBuddy / TraeWork / Qoder 及 NextAgentX 官方无关，未获其认可或授权。仅限个人学习与自有账号管理；**禁止商业使用与滥用**。使用前请阅读 [DISCLAIMER.md](./DISCLAIMER.md)、[SECURITY.md](./SECURITY.md) 与 [CHANGELOG.md](./CHANGELOG.md)。
 
 |  |  |
 | --- | --- |
@@ -187,7 +190,7 @@ flowchart TB
 
 | 形态 | 获取方式 | 说明 |
 | --- | --- | --- |
-| **桌面 App** | [GitHub Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) 下载安装包 | Tauri 打包，推荐日常使用 |
+| **桌面 App** | 从[本仓库 Releases](https://github.com/Marbledwhite/workbuddy-switch/releases/latest) 或[上游 Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) 下载安装包 | Tauri 打包；本仓库版本额外含守卫 v2 与网关加固 |
 | **webui** | [Releases 的 CLI 裸二进制](docs/guides/LINUX-WEBUI-FALLBACK.md)或从源码构建（见下） | 与桌面 App 同一份前端产物，走本地 HTTP 通道 |
 | **Docker** | 拉预构建镜像 `ghcr.io/nextagentx/buddy-switch`（amd64 / arm64） | 容器内是 **headless 服务端**（webui + API 网关），**不是**桌面切换器；见 [Docker 部署](docs/guides/DOCKER.md) |
 | **在线演示** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | 只读演示，账号与用量均为虚构数据 |
@@ -427,7 +430,7 @@ npm/                     # npm 包（尚未发布）
 
 | 你可以做的事 | 起点 |
 | --- | --- |
-| 🐞 **报 Bug**（附版本 + 日志截图） | [新建 Issue](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/issues/new) |
+| 🐞 **报 Bug**（附版本 + 日志，记得脱敏） | [新建 Issue](https://github.com/Marbledwhite/workbuddy-switch/issues/new)（上游本体问题请提到上游） |
 | 🧩 **接新平台**（Galaxy / 其它 IDE） | 平台差异只在 `src/lib/platforms/registry.ts` 与 core 的 `product.rs` 各声明一次，页面组件不用改 |
 | 🌍 **修翻译 / 补语言** | 界面文案在 `src/locales/domains/*.zh.ts` ↔ `*.en.ts` 一一对应；README 中英两版也欢迎校订 |
 | 📸 **更新截图** | `scripts/gen-readme-shots.mjs` 一条命令重拍全部浅/深色图（见文件头注释） |
@@ -450,22 +453,11 @@ npm/                     # npm 包（尚未发布）
 
 ## 支持这个项目
 
-Buddy Switch 免费、开源，且仅授权个人非商业使用。如果它每天帮你省下几分钟，可以扫码请作者喝杯饮料：
-
-<table>
-  <tr>
-    <td align="center"><img src="docs/images/donate-wechat.png" alt="微信支付收款码" width="220" /><br /><sub>微信支付</sub></td>
-    <td align="center"><img src="docs/images/donate-alipay.jpg" alt="支付宝收款码" width="220" /><br /><sub>支付宝</sub></td>
-  </tr>
-</table>
-
-也可以走 **[爱发电](https://ifdian.net/a/NextAgentX)**。
-
-不想花钱也完全没问题：**给项目点个 Star** 同样有用——它是作者继续维护下去最大的动力。
-
-> **打赏与功能无关**：所有功能对所有人一致，打赏**不解锁、不影响、也不改变**任何功能或授权。它属自愿赠与，不构成购买、订阅、付费服务、商业授权或技术支持承诺，亦不构成任何对价关系；不因打赏获得优先响应、定制开发或任何额外权益。软件许可与使用条件仍完全以 [LICENSE](./LICENSE) 为准，见[许可](#许可)一节。
+本仓库是**非官方修改版（fork）**，不设打赏、不提供商业支持或 SLA。如果它帮到你，请给**上游原作者**点 Star 或在其仓库支持：<https://github.com/NextAgentX/qoder-trae-workbuddy-switch>。上游的功能、文档与授权说明同样适用于本仓库的基础部分。
 
 ## 免责声明
+
+本仓库另有 **[DISCLAIMER.md](./DISCLAIMER.md)**（fork 补充声明：非官方、与上游及任何产品官方无关、仅限个人学习与自有账号管理、不含凭据、禁止滥用与商用）。
 
 完整条款见 **[docs/policies/DISCLAIMER.md](docs/policies/DISCLAIMER.md)**（[English](docs/policies/DISCLAIMER.en.md)），共 7 条：非官方第三方工具、服务条款与合规自理、数据写入与备份、自动化行为风险、API 网关暴露风险、按「原样」提供、用途限制（不得商用、不得转售或共享额度）。使用即表示已阅读并同意；如不同意，请立即停止使用并卸载。
 

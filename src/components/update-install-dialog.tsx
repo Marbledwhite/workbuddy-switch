@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpCircle, ExternalLink, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowUpCircle, Copy, ExternalLink, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import {
 import { ReleaseNotesView } from "@/components/release-notes-view";
 import { SupportStrip } from "@/components/support-strip";
 import * as api from "@/lib/api";
+import { copyText } from "@/lib/clipboard";
 import { resolveNotesFor } from "@/lib/bundled-notes";
 import { t as translate, useLocale, useT } from "@/lib/i18n";
 import { formatNotesDate, formatNotesSize } from "@/lib/release-notes";
@@ -50,6 +51,13 @@ import type { UpdateInfo } from "@/lib/types";
 type UpdateStage = "available" | "checking" | "downloading" | "latest" | "ready" | "error";
 
 const UPDATE_CHECK_TIMEOUT_MS = 15_000;
+
+/**
+ * v2 守卫版标记：本构建禁用官方的「立即升级」（官方安装包会覆盖桌面独占守卫，
+ * 退化成无守卫的官方版）。发现新版本时只提供「复制同步指令」，由 WorkBuddy
+ * 对话执行一键脚本：拉取上游 main → 重移植 v2 守卫 → 单测 → 导出 exe。
+ */
+const V2_GUARD_BUILD = true;
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -200,6 +208,14 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
 
   const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
 
+  /** 复制给 WorkBuddy 对话的同步指令（v2 守卫版走本地脚本，不走官方安装包）。 */
+  async function copySyncPrompt() {
+    const latest = update?.latest ?? "?";
+    const current = update?.current ?? "?";
+    const prompt = `上游 Buddy Switch 有新版本 v${latest}（本机当前 v${current}，带 v2 桌面独占守卫）。请执行一键脚本：拉取 NextAgentX 最新 main，保留并重移植 v2 桌面独占守卫，跑单测，构建并导出 exe，推送私人仓库 main 与标签。`;
+    await copyText(prompt, t("wbSettings.update.v2Copied"));
+  }
+
   /** 关掉弹窗 = 「这一版说明看过了」：下次自动检查不再主动弹同一版（见 `update-preference.ts`）。 */
   function handleOpenChange(next: boolean) {
     if (!next) {
@@ -323,6 +339,15 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               都在版本说明上方，说明仍完整可读，只是整体下移。 */}
           {stage === "available" && <SupportStrip />}
 
+          {stage === "available" && V2_GUARD_BUILD && (
+            <div
+              className="rounded-md border border-primary/30 bg-primary/[0.05] p-3 text-xs leading-relaxed text-muted-foreground"
+              data-v2-guard-hint
+            >
+              {t("wbSettings.update.v2Hint")}
+            </div>
+          )}
+
           {stage === "checking" && (
             <div className="flex items-center gap-2 rounded-md bg-muted/50 p-3 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
@@ -415,10 +440,17 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {t("wbSettings.update.later")}
               </Button>
-              <Button onClick={() => void startInstall()}>
-                <ArrowUpCircle />
-                {t("wbSettings.update.startNow")}
-              </Button>
+              {V2_GUARD_BUILD ? (
+                <Button onClick={() => void copySyncPrompt()}>
+                  <Copy />
+                  {t("wbSettings.update.v2Sync")}
+                </Button>
+              ) : (
+                <Button onClick={() => void startInstall()}>
+                  <ArrowUpCircle />
+                  {t("wbSettings.update.startNow")}
+                </Button>
+              )}
             </>
           )}
 

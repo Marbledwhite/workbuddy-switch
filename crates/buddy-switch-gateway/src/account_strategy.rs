@@ -128,15 +128,27 @@ impl AccountSelector {
                     },
                 )?;
                 ensure_region(&account, region)?;
+                // 桌面独占（冻结）的账号不对网关开放：即便被指定也不使用。
+                if buddy_switch_core::modules::desktop_guard::is_account_frozen(region, &account) {
+                    return Err(exhausted(region, 1, 1));
+                }
                 Ok(account)
             }
             AccountStrategy::MaxCredits => {
-                let accounts = account::load_accounts_for(region);
-                if accounts.is_empty() {
+                let all = account::load_accounts_for(region);
+                if all.is_empty() {
                     return Err(GatewayError::NoCredential {
                         region,
                         cause: NoCredentialCause::StoreEmpty,
                     });
+                }
+                let total = all.len();
+                let accounts: Vec<Value> = all
+                    .into_iter()
+                    .filter(|a| !buddy_switch_core::modules::desktop_guard::is_account_frozen(region, a))
+                    .collect();
+                if accounts.is_empty() {
+                    return Err(exhausted(region, total, total));
                 }
                 let mut candidates = Vec::with_capacity(accounts.len());
                 for account in accounts {
@@ -158,12 +170,20 @@ impl AccountSelector {
                 // 为什么这里用系统时间做种子而不是可复现的种子：兜底路径没有任何
                 // 「本轮已试过」的上下文，抽重了也只影响一次请求；而可复现的种子
                 // 会让「随机」在每次重启后都抽到同一个号 —— 与功能意图相反。
-                let accounts = account::load_accounts_for(region);
-                if accounts.is_empty() {
+                let all = account::load_accounts_for(region);
+                if all.is_empty() {
                     return Err(GatewayError::NoCredential {
                         region,
                         cause: NoCredentialCause::StoreEmpty,
                     });
+                }
+                let total = all.len();
+                let accounts: Vec<Value> = all
+                    .into_iter()
+                    .filter(|a| !buddy_switch_core::modules::desktop_guard::is_account_frozen(region, a))
+                    .collect();
+                if accounts.is_empty() {
+                    return Err(exhausted(region, total, total));
                 }
                 let seed = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -219,6 +239,23 @@ pub async fn describe_strategy(region: Region, strategy: &AccountStrategy) -> Va
         },
     }
     described
+}
+
+/// 兜底选号时「账号都在但被排除（含桌面独占冻结）」的统一错误。
+fn exhausted(region: Region, total: usize, excluded: usize) -> GatewayError {
+    GatewayError::NoCredential {
+        region,
+        cause: NoCredentialCause::PoolExhausted {
+            total,
+            disabled: 0,
+            cooling: 0,
+            zero_credits: 0,
+            excluded,
+            in_flight_full: 0,
+            model_cooling: 0,
+            needs_relogin: 0,
+        },
+    }
 }
 
 /// 校验凭据 domain 所属 region 与目标 region 一致（安全红线 F）。

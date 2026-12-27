@@ -985,6 +985,7 @@ function normalizeAccountMeta(account: AccountMeta): AccountMeta {
     groupName: displayText(account.groupName),
     excludedNote: displayText(account.excludedNote),
     riskPausedReason: displayText(account.riskPausedReason),
+    phone: displayText(account.phone),
   };
 }
 

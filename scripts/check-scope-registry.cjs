@@ -9497,7 +9497,7 @@ check("★ 自动检查更新：开关必须接到轮询（摆了开关不等于
      变异：删掉这两个监听 ⇒ 本条红；把它们挪到 `if (!autoCheck) return` 之前
      ⇒ 「关掉后仍在自动查」那条红。 */
   if (!/document\.addEventListener\("visibilitychange"/.test(app)) {
-    throw new Error("没有监听 visibilitychange —— 最小化 / 托盘恢复后要干等下一个 30 分钟");
+    throw new Error("没有监听 visibilitychange —— 最小化 / 托盘恢复后要干等下一个检查周期");
   }
   if (!/window\.addEventListener\("focus"/.test(app)) {
     throw new Error("没有监听 focus —— 窗口一直可见但用户刚切回来时不会补查");
@@ -9514,10 +9514,10 @@ check("★ 自动检查更新：开关必须接到轮询（摆了开关不等于
     throw new Error("App.tsx 的自动检查传了 force —— 每次 alt-tab 都会真发请求");
   }
   const pref = readCode("src/lib/update-preference.ts");
-  if (!/AUTO_CHECK_UPDATE_INTERVAL_MS\s*=\s*30 \* 60 \* 1000/.test(pref)) {
-    throw new Error("间隔常量不是 30 分钟 —— 与开关说明「每 30 分钟检查一次」不符");
+  if (!/AUTO_CHECK_UPDATE_INTERVAL_MS\s*=\s*6 \* 60 \* 60 \* 1000/.test(pref)) {
+    throw new Error("间隔常量不是 6 小时 —— 与开关说明「每 6 小时检查一次」不符（v2 守卫版）");
   }
-  return "开关 ↔ 轮询同源 · 关掉即短路 · 间隔 30 分钟 · 可见/聚焦补查（不传 force）";
+  return "开关 ↔ 轮询同源 · 关掉即短路 · 间隔 6 小时 · 可见/聚焦补查（不传 force）";
 });
 
 /* ══════════════════════ 聚合账号面板（issue #50）══════════════════════

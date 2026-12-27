@@ -101,6 +101,11 @@ export const en = {
   "wbAccounts.card.notCheckedIn": "Not checked in today",
   "wbAccounts.card.needRelogin": "Needs re-login",
   "wbAccounts.card.tokenExpired": "Credentials expired",
+  "wbAccounts.card.desktopConflict": "WorkBuddy conflict",
+  "wbAccounts.card.desktopConflictHint":
+    "This account is signed in on the WorkBuddy desktop app. Sharing one login session would revoke the token family, so it is excluded from account-pool rotation, check-in, keepalive and credit polling.",
+  "wbAccounts.card.desktopQuarantineHint":
+    "This account is quarantined: excluded from account-pool rotation, refresh and background tasks.",
   "wbAccounts.card.priority": "Priority",
   "wbAccounts.card.priorityTip": "Recommended priority",
   "wbAccounts.card.expiringChip": "Closest expiry in {days} days · {amount} credits within the following 20 hrs",
@@ -117,6 +122,14 @@ export const en = {
   "wbAccounts.card.metric.credits": "Credits",
   "wbAccounts.card.metric.todayTokens": "Today",
   "wbAccounts.card.metric.lastUsedTip": "Last used {time}",
+  // Credential renewal cadence hint under the metrics row: last refresh time + next
+  // automatic renewal, so users know manual "Refresh token" clicks are unnecessary.
+  "wbAccounts.card.credential.lastRefreshed": "Refreshed {time}",
+  "wbAccounts.card.credential.nextAutoRenew": "Next auto-renew ≥{time}",
+  "wbAccounts.card.credential.desktopManaged": "Renewed by desktop app (BS skips)",
+  "wbAccounts.card.credential.stopped": "Auto-renew stopped; relogin required",
+  "wbAccounts.card.credential.tip": "Access Token expires {access} · Refresh Token expires {refresh}. Renewal happens automatically; no need to click \"Refresh token\" before then.",
+  "wbAccounts.card.phone.label": "Phone {phone}",
   "wbAccounts.card.metric.atLeast": "≥{value}",
   "wbAccounts.card.metric.todayTokensClient": "Client in {input} · out {output}",
   "wbAccounts.card.metric.todayTokensGateway": "Gateway in {input} · out {output}",
@@ -154,6 +167,8 @@ export const en = {
   "wbAccounts.card.creditFailed": "Failed to load credits",
   // issue #332: paused accounts are not probed; show "unknown" instead of an error or 0.
   "wbAccounts.card.creditPausedUnknown": "Automation paused · balance unknown",
+  // BS self rate guard: amber warning, not an account revocation.
+  "wbAccounts.card.localRiskGate": "BS rate guard (not an account failure)",
   "wbAccounts.card.addPlaintextAccount": "Add via OAuth QR scan",
   "wbAccounts.card.importLocal": "Re-import from the client",
   "wbAccounts.card.creditPackFallback": "credit pack",
