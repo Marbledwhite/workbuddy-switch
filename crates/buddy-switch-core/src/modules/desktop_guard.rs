@@ -465,6 +465,7 @@ fn mirror_desktop_account_locked(region: Region, uid: &str, root: &Value) -> boo
         if let Some(obj) = existing.as_object_mut() {
             obj.remove("needs_relogin");
             obj.remove("needs_relogin_reason");
+            obj.remove("session_revoked_at");
             obj.remove("refresh_transient_error");
         }
         if account::save_accounts_for(region, &accounts).is_err() {

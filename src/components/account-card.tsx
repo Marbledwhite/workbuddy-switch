@@ -23,6 +23,11 @@ import { displayText } from "@/lib/display-text";
 import { EXPIRY_TIP_MAX_HEIGHT, summarizeExpiring } from "@/lib/credit-expiry";
 import { describePoolStatus } from "@/lib/pool-status";
 import { isLocalRiskGateError } from "@/lib/risk-gate";
+import {
+  classifyCredentialBadge,
+  formatSessionAlive,
+  sessionAliveMs,
+} from "@/lib/session-status";
 import { formatAbsoluteTime, formatRelativeTime } from "@/lib/catalog-source";
 import { useT, type Translate } from "@/lib/i18n";
 import type { AccountMeta, AccountTokenTodayEntry, CreditExpiry, TravelStatus } from "@/lib/types";
@@ -527,6 +532,20 @@ export function AccountCard({ account, onDelete, onCheckin, onRefresh, onRefresh
    */
   const name = displayText(account.nickname) || displayText(account.uid) || t("wbAccounts.card.unnamed");
   const expired = typeof account.expiresAt === "number" && account.expiresAt < Date.now();
+  // 2026-12-27：三级凭据态 —— 账号受限（深红）> 会话已失效（红）> 过期 > 需重新登录。
+  const credentialBadge = classifyCredentialBadge({
+    needsRelogin: account.needsRelogin,
+    needsReloginReason: account.needsReloginReason,
+    accountRestricted: account.accountRestricted,
+    expiresAt: account.expiresAt,
+  });
+  const sessionInvalidated = credentialBadge === "sessionInvalidated";
+  const accountRestricted = credentialBadge === "accountRestricted";
+  const sessionRevokedAt =
+    typeof account.sessionRevokedAt === "number" ? account.sessionRevokedAt : null;
+  const sessionAlive = sessionInvalidated
+    ? formatSessionAlive(sessionAliveMs(account.refreshedAt, sessionRevokedAt))
+    : null;
   const identity = accountIdentity(account);
   /** 绑定手机号（后端已脱敏，如 `138****0000`）；拿不到则整行不渲染。 */
   const phone = displayText(account.phone);
@@ -811,7 +830,23 @@ const isCurrentAccount = programSlots.some((slot) => slot.active);
    * ⚠️ 原型是**互斥的一枚**。此前本仓把「已签到」与「需重新登录」当两枚并列渲染
    * ⇒ 同一张卡会同时挂着「已签到」和「需重新登录」两个互相矛盾的标签。
    */
-  const statusChip = expired ? (
+  const statusChip = accountRestricted ? (
+    <Badge
+      variant="destructive"
+      className={cn(chipClass, "bg-red-800 text-white hover:bg-red-800 dark:bg-red-700")}
+      title={account.accountRestrictedReason ?? undefined}
+    >
+      {t("wbAccounts.card.accountRestricted")}
+    </Badge>
+  ) : sessionInvalidated ? (
+    <Badge
+      variant="destructive"
+      className={chipClass}
+      title={t("wbAccounts.card.sessionInvalidatedHint")}
+    >
+      {t("wbAccounts.card.sessionInvalidated")}
+    </Badge>
+  ) : expired ? (
     <Badge variant="destructive" className={chipClass}>{t("wbAccounts.card.tokenExpired")}</Badge>
   ) : account.needsRelogin ? (
     <Badge variant="destructive" className={chipClass}>{t("wbAccounts.card.needRelogin")}</Badge>
@@ -1345,6 +1380,45 @@ const workbuddyControl = workbuddyActive ? (
             始终渲染 —— 积分未就绪时显示「—」，不闪不藏。 */}
         {metricsRow}
         {credentialRow}
+        {/* 2026-12-27：会话已失效（红）—— 明确「会话」而非账号，给出作废时间 / 存活时长 + 扫码重登入口。 */}
+        {sessionInvalidated ? (
+          <div className="mt-1.5 min-w-0 rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1.5 text-[11px] leading-relaxed text-destructive">
+            <div className="flex items-start gap-1.5">
+              <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                {t("wbAccounts.card.sessionInvalidatedDetail", {
+                  time: formatAbsoluteTime(sessionRevokedAt) || "—",
+                  alive: sessionAlive
+                    ? t("wbAccounts.card.sessionAlive", { duration: sessionAlive })
+                    : "",
+                })}
+              </span>
+            </div>
+            {onAddPlaintextAccount ? (
+              <div className="mt-1.5 pl-5">
+                <Button size="sm" variant="outline" onClick={onAddPlaintextAccount}>
+                  <QrCode />
+                  {t("wbAccounts.card.reloginNow")}
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+        {/* 账号受限 / 封禁（深红，仅上游给出账号级信号时出现） */}
+        {accountRestricted ? (
+          <div className="mt-1.5 min-w-0 rounded-md border border-red-800/40 bg-red-800/10 px-2 py-1.5 text-[11px] leading-relaxed text-red-800 dark:border-red-700/50 dark:text-red-400">
+            <div className="flex items-start gap-1.5">
+              <ShieldAlert className="mt-0.5 size-3.5 shrink-0" />
+              <span className="min-w-0 flex-1">
+                {account.accountRestrictedReason
+                  ? t("wbAccounts.card.accountRestrictedDetail", {
+                      reason: account.accountRestrictedReason,
+                    })
+                  : t("wbAccounts.card.accountRestricted")}
+              </span>
+            </div>
+          </div>
+        ) : null}
         {creditLoading ? (
           <div className="flex items-center gap-2 py-3 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" />{t("wbAccounts.card.loadingCredits")}</div>
         ) : !credit ? (

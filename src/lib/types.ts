@@ -32,6 +32,18 @@ export interface AccountMeta {
   needsRelogin: boolean;
   needsReloginReason: string | null;
   /**
+   * 会话被上游作废的时刻（epoch 毫秒）。仅 `needsReloginReason === "session_revoked"` 时有意义；
+   * 与 `refreshedAt` 相减即该会话存活时长。
+   */
+  sessionRevokedAt?: number | null;
+  /**
+   * 账号级限制 / 封禁（后端 `account_restricted`）。极保守：仅上游给出账号级错误码/文案时写入；
+   * 与会话失效（扫码重登即可恢复）区分，卡片走深红「账号受限」态。
+   */
+  accountRestricted?: boolean;
+  /** 账号受限原因（自由文本）。 */
+  accountRestrictedReason?: string | null;
+  /**
    * 最近一次刷新因断网 / HTTP 5xx 暂时失败的可读原因（issue #171）。
    * 只挂在刷新返回值上，不落账号库；账号列表读不到时为 null / 缺失。
    */

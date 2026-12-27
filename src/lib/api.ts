@@ -980,6 +980,7 @@ function normalizeAccountMeta(account: AccountMeta): AccountMeta {
     email: displayText(account.email),
     enterpriseName: displayText(account.enterpriseName),
     needsReloginReason: displayText(account.needsReloginReason),
+    accountRestrictedReason: displayText(account.accountRestrictedReason),
     refreshTransientError: displayText(raw.refreshTransientError ?? raw.refresh_transient_error),
     remark: displayText(account.remark),
     groupName: displayText(account.groupName),

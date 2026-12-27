@@ -623,6 +623,13 @@ pub fn account_meta(acc: &Value) -> Value {
         "lastUsedAt": acc.get("lastUsedAt"),
         "needsRelogin": acc.get("needs_relogin").and_then(|v| v.as_bool()) == Some(true),
         "needsReloginReason": display_str(acc, "needs_relogin_reason"),
+        // 会话被上游作废的时刻（epoch 毫秒）。仅 `needsReloginReason == "session_revoked"` 时有意义；
+        // 与 `refreshedAt` 相减即「该会话存活时长」。
+        "sessionRevokedAt": acc.get("session_revoked_at").and_then(Value::as_i64),
+        // 账号级限制 / 封禁（极保守：只有上游给出账号级错误码/文案才写入）。
+        // 与「会话失效（扫码重登即可恢复）」分开展示：这一类重登通常也救不回来。
+        "accountRestricted": acc.get("account_restricted").and_then(|v| v.as_bool()) == Some(true),
+        "accountRestrictedReason": display_str(acc, "account_restricted_reason"),
         // 暂时性刷新失败（断网 / 5xx）：**只挂在刷新返回值上**，不落账号库（issue #171）。
         // 账号列表读不到时为 null；webui 侧下发 raw Value，前端 `normalizeAccountMeta` 兼容两种键。
         "refreshTransientError": display_str(acc, "refresh_transient_error"),
@@ -1148,6 +1155,82 @@ pub fn upsert_account(updated: &Value) -> std::io::Result<()> {
     upsert_account_for(Region::Cn, updated)
 }
 
+/// 账号级限制 / 封禁的 `needs_relogin_reason` 取值（与会话级 `session_revoked` 区分）。
+pub const ACCOUNT_RESTRICTED_REASON: &str = "account_restricted";
+
+/// 按 uid 给账号落「会话已被上游作废，需重新登录」标记（`needs_relogin` + 原因 + 时刻）。
+///
+/// 与 `credits::mark_session_revoked` 同一份语义（原因同为 `session_revoked`），
+/// 但按 **uid** 定位（网关侧只有 uid），且额外落 `session_revoked_at` 供卡片展示
+/// 「上次吊销时间 / 该会话存活时长」。写入在账号库锁内完成，已标记且时间戳存在时幂等跳过。
+///
+/// 返回 `true` 表示本次真的写了盘。账号已被删除 / 找不到 ⇒ `false`（不凭空造账号）。
+pub fn mark_session_revoked_by_uid_for(region: Region, uid: &str, at_ms: i64) -> bool {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return false;
+    }
+    let reason = crate::modules::credits::SESSION_REVOKED_REASON;
+    let result = mutate_accounts_for(region, |accounts| {
+        let Some(acc) = accounts
+            .iter_mut()
+            .find(|item| item.get("uid").and_then(Value::as_str) == Some(uid))
+        else {
+            return Ok(false);
+        };
+        let already = acc.get("needs_relogin").and_then(Value::as_bool) == Some(true)
+            && acc.get("needs_relogin_reason").and_then(Value::as_str) == Some(reason)
+            && acc.get("session_revoked_at").and_then(Value::as_i64).is_some();
+        if already {
+            return Ok(false);
+        }
+        acc["needs_relogin"] = json!(true);
+        acc["needs_relogin_reason"] = json!(reason);
+        acc["session_revoked_at"] = json!(at_ms);
+        Ok(true)
+    });
+    result.unwrap_or(false)
+}
+
+/// 按 uid 给账号落「账号级受限 / 封禁」标记。
+///
+/// 仅当上游返回**账号级**错误（而非会话级 401）时调用。同时置 `needs_relogin`
+/// （池选号按它硬过滤，单号隔离），原因写 [`ACCOUNT_RESTRICTED_REASON`]，
+/// 卡片据此走深红「账号受限」态而不是「会话已失效」。
+pub fn mark_account_restricted_by_uid_for(
+    region: Region,
+    uid: &str,
+    reason: &str,
+    at_ms: i64,
+) -> bool {
+    let uid = uid.trim();
+    if uid.is_empty() {
+        return false;
+    }
+    let result = mutate_accounts_for(region, |accounts| {
+        let Some(acc) = accounts
+            .iter_mut()
+            .find(|item| item.get("uid").and_then(Value::as_str) == Some(uid))
+        else {
+            return Ok(false);
+        };
+        let already = acc.get("account_restricted").and_then(Value::as_bool) == Some(true)
+            && acc.get("needs_relogin").and_then(Value::as_bool) == Some(true)
+            && acc.get("needs_relogin_reason").and_then(Value::as_str)
+                == Some(ACCOUNT_RESTRICTED_REASON);
+        if already {
+            return Ok(false);
+        }
+        acc["account_restricted"] = json!(true);
+        acc["account_restricted_reason"] = json!(reason);
+        acc["account_restricted_at"] = json!(at_ms);
+        acc["needs_relogin"] = json!(true);
+        acc["needs_relogin_reason"] = json!(ACCOUNT_RESTRICTED_REASON);
+        Ok(true)
+    });
+    result.unwrap_or(false)
+}
+
 /// 按 region 覆盖写入账号库（不存在则追加）。
 pub fn upsert_account_for(region: Region, updated: &Value) -> std::io::Result<()> {
     mutate_accounts_locked(region, &accounts_file_for(region), |accounts| {
@@ -1518,6 +1601,32 @@ mod tests {
         assert_eq!(meta["needsReloginReason"], "刷新失败");
         assert!(meta.get("access_token").is_none(), "不得泄露 token");
         assert!(meta.get("refresh_token").is_none(), "不得泄露 token");
+    }
+
+    #[test]
+    fn account_meta_exposes_session_revoked_and_restricted_fields() {
+        let acc = json!({
+            "id": "a1",
+            "uid": "u1",
+            "needs_relogin": true,
+            "needs_relogin_reason": "session_revoked",
+            "session_revoked_at": 1798383174000_i64,
+        });
+        let meta = account_meta(&acc);
+        assert_eq!(meta["sessionRevokedAt"], 1798383174000_i64);
+        assert_eq!(meta["accountRestricted"], false);
+        assert!(meta["accountRestrictedReason"].is_null());
+
+        let restricted = json!({
+            "id": "a2",
+            "uid": "u2",
+            "account_restricted": true,
+            "account_restricted_reason": "account banned",
+        });
+        let meta = account_meta(&restricted);
+        assert_eq!(meta["accountRestricted"], true);
+        assert_eq!(meta["accountRestrictedReason"], "account banned");
+        assert!(meta["sessionRevokedAt"].is_null());
     }
 
     /// issue #259：账号级「暂停自动任务」的判据只认**数字时间戳**。

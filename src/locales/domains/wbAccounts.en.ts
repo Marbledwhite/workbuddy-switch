@@ -101,6 +101,15 @@ export const en = {
   "wbAccounts.card.notCheckedIn": "Not checked in today",
   "wbAccounts.card.needRelogin": "Needs re-login",
   "wbAccounts.card.tokenExpired": "Credentials expired",
+  "wbAccounts.card.sessionInvalidated": "Session revoked · re-login",
+  "wbAccounts.card.sessionInvalidatedHint":
+    "Upstream voided this login session (401/12153). The account itself is not banned — credits and check-in still work; scan to sign in again to restore.",
+  "wbAccounts.card.sessionInvalidatedDetail":
+    "Session voided by upstream at {time}{alive} · the account itself is fine; scan to sign in again",
+  "wbAccounts.card.sessionAlive": " (session survived {duration})",
+  "wbAccounts.card.reloginNow": "Scan to re-login",
+  "wbAccounts.card.accountRestricted": "Account restricted",
+  "wbAccounts.card.accountRestrictedDetail": "This account is restricted or banned upstream: {reason}",
   "wbAccounts.card.desktopConflict": "WorkBuddy conflict",
   "wbAccounts.card.desktopConflictHint":
     "This account is signed in on the WorkBuddy desktop app. Sharing one login session would revoke the token family, so it is excluded from account-pool rotation, check-in, keepalive and credit polling.",

@@ -1059,7 +1059,8 @@ pub async fn get_credit_expiry(account: &Value) -> Value {
 fn mark_session_revoked(region: Region, account: &Value) {
     let reason = SESSION_REVOKED_REASON;
     let already = account.get("needs_relogin").and_then(Value::as_bool) == Some(true)
-        && account.get("needs_relogin_reason").and_then(Value::as_str) == Some(reason);
+        && account.get("needs_relogin_reason").and_then(Value::as_str) == Some(reason)
+        && account.get("session_revoked_at").and_then(Value::as_i64).is_some();
     if already {
         return;
     }
@@ -1075,6 +1076,10 @@ fn mark_session_revoked(region: Region, account: &Value) {
     };
     stored["needs_relogin"] = json!(true);
     stored["needs_relogin_reason"] = json!(reason);
+    // 吊销时刻只记「首次被判定为吊销」的那一次；已有时间戳不覆盖（否则每次查询都会把存活时长重置）。
+    if stored.get("session_revoked_at").and_then(Value::as_i64).is_none() {
+        stored["session_revoked_at"] = json!(now_ms());
+    }
     let _ = crate::modules::account::update_existing_account_for(region, &stored);
 }
 

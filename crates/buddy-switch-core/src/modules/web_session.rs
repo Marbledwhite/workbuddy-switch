@@ -1865,6 +1865,7 @@ fn apply_tokens_to_account(existing: &Value, tokens: &RecoveryTokens, profile: &
     }
     obj.remove("needs_relogin");
     obj.remove("needs_relogin_reason");
+    obj.remove("session_revoked_at");
     obj.remove("refresh_transient_error");
     collected
 }

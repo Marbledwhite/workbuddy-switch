@@ -290,6 +290,7 @@ fn adopt_newer_client_credential(account: &Value, candidate: &ClientCredential) 
     map.insert("refreshedAt".to_string(), json!(now_ms()));
     map.remove("needs_relogin");
     map.remove("needs_relogin_reason");
+    map.remove("session_revoked_at");
     map.remove("refresh_transient_error");
     Some(updated)
 }
@@ -1172,6 +1173,7 @@ pub async fn refresh_account_token_for(
     let map = account.as_object_mut().unwrap();
     map.remove("needs_relogin");
     map.remove("needs_relogin_reason");
+    map.remove("session_revoked_at");
     // 成功时顺手清掉返回值上的临时字段，防止调用方复用返回值落盘时残留。
     map.remove("refresh_transient_error");
     // ★ issue #259：刷新成功是「账号凭据已恢复」的最强证据 ——
