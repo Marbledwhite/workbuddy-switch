@@ -1177,43 +1177,11 @@ async fn relay_once(
         // ★ 每轮重取时间：冷却靠**墙钟**到期，而重试之间真的会过去几十毫秒~几秒。
         //   用入口那个快照会让「刚到期」的号在这一轮里仍被判为冷却中。
         now_ms = timeutil::now_ms();
-        // ★★ 本地补丁（owner）：裸 401/403 后的**整池冷却** —— 一上来就短路，不选号、不换号、
-        //    不向上游发任何请求。上游对「同出口 + 同批次新会话」常整组吊销（2026-12-27 01:24
-        //    实测 35 秒三号依次 401）；此时逐号冷却 + 换号只会把剩下健康的号一起送走。
-        let auth_pause_ms = state
-            .auth_reject_remaining_ms(request.region, now_ms)
-            .await;
-        if auth_pause_ms > 0 {
-            let remain_secs = (auth_pause_ms.max(0) as u64).div_ceil(1000).max(1);
-            let reason = format!(
-                "整池暂停中：上游刚拒绝过凭据（裸 401/403），剩余 {remain_secs}s，期间不换号、不向上游发请求"
-            );
-            attempts.push(UpstreamAttempt {
-                account: String::new(),
-                uid: String::new(),
-                status: 0,
-                reason: reason.clone(),
-            });
-            if last.is_none() {
-                last = Some(RelayFailure {
-                    error: GatewayError::Upstream {
-                        kind: buddy_switch_core::modules::upstream::UpstreamErrorKind::SessionDead,
-                        status: 401,
-                        message: format!(
-                            "网关已暂停转发：{reason}。请检查账号是否被上游批量吊销（重新登录 / 降低并发），到期后自动恢复试探。"
-                        ),
-                        attempts: attempts.clone(),
-                    },
-                    account: String::new(),
-                    uid: String::new(),
-                    upstream_message: reason,
-                    sanitized: request.sanitized,
-                    event: None,
-                    fallback: None,
-                });
-            }
-            break;
-        }
+        // ★★ 本地补丁（owner）：裸 401/403 后的**单号隔离** —— 不再整池暂停。
+        //    上游 401 只作废**当前这个账号**的会话（重登即可恢复）；把整池一起停会把
+        //    其它健康号连坐 15 分钟。处理方式是：给该号落「会话已失效，需重登」标记
+        //    （accounts.json），池选号按 `needs_relogin` 硬过滤 ⇒ 只跳过它自己。
+        //    （原先的整池暂停已移除；本请求仍不换号，见 should_rotate(AuthRejected)=false。）
         // ★ 模型闸门（跨请求）：同一模型已在多个账号上失败 ⇒ 这一轮**一个请求都不发**。
         //
         // 与下面的「本轮第 2 个账号失败即停」是两个层次：那条只能挽回**当前**这一轮，
@@ -1753,23 +1721,17 @@ async fn relay_once(
                                 "gateway",
                                 &message,
                             );
-                            // ★ 本地补丁（owner）：裸 401/403 ⇒ 整池暂停（不换号）。
-                            //   与 should_rotate(AuthRejected)=false 配套：本请求立即停，
-                            //   后续请求在冷却期内直接短路，一个上游请求都不再发。
-                            let cooldown_ms = state.config.read().await.auth_reject_pool_cooldown_ms;
-                            if let Some(until) = state
-                                .trip_auth_reject_cooldown(request.region, now_ms, cooldown_ms)
-                                .await
-                            {
-                                buddy_switch_core::modules::runtime_log::warn(
-                                    "wb-chat",
-                                    format!(
-                                        "裸 401/403（account={account_name} uid={uid} status={status}）→ 整池暂停转发 {}s（至 {}），不换号",
-                                        cooldown_ms / 1000,
-                                        until
-                                    ),
-                                );
-                            }
+                            // ★ 本地补丁（owner）：裸 401/403 ⇒ 单号处置，不整池暂停。
+                            //   与 should_rotate(AuthRejected)=false 配套：本请求立即停、不换号；
+                            //   但只隔离当前这个号，其它账号照常可选（见 isolate_after_auth_rejection）。
+                            let outcome =
+                                isolate_after_auth_rejection(request.region, &uid, &message, now_ms);
+                            buddy_switch_core::modules::runtime_log::warn(
+                                "wb-chat",
+                                format!(
+                                    "裸 401/403（account={account_name} uid={uid} status={status}）→ {outcome}（不换号、不影响其它账号）"
+                                ),
+                            );
                         }
                         UpstreamEvent::SessionDead => {
                             let _ = crate::risk_controls::pause_account(
@@ -1789,6 +1751,8 @@ async fn relay_once(
                                 "gateway",
                                 &message,
                             );
+                            // 12153 / Offline user session：同样落「会话已失效」标记（单号隔离 + 卡片标识）。
+                            account::mark_session_revoked_by_uid_for(request.region, &uid, now_ms);
                         }
                         UpstreamEvent::SoftRate {
                             reset_at_ms,
@@ -1990,8 +1954,9 @@ fn should_rotate(event: &UpstreamEvent, attempt: usize) -> bool {
         | UpstreamEvent::SessionDead => true,
         // ★ 本地补丁（owner）：裸 401/403 **不换号**。
         //   2026-12-27 实测：一个账号收到 APISIX 裸 401 后，原逻辑立刻换下一个账号（1 发即 401）、
-        //   再换第三个账号（26 秒后 401）——35 秒把同批重登的 3 个号全部送走。裸 401/403 是上游对
-        //   会话的整组回收，换号不会救回来，只会扩散。改为整池暂停（见 auth_reject_cooldown）。
+        //   再换第三个账号（26 秒后 401）——35 秒把同批重登的 3 个号全部送走。裸 401/403 时
+        //   换号只会扩散；改为**单号隔离**（标记该号会话失效并需重登，池自动跳过它），
+        //   本请求仍不换号，其它账号不受影响（不再整池暂停 15 分钟）。
         UpstreamEvent::AuthRejected => false,
         // 只换一次（`attempt == 0` 时还允许再试一个号）。
         UpstreamEvent::NotFound => attempt == 0,
@@ -2110,22 +2075,15 @@ pub async fn note_envelope_failure(
                 "gateway",
                 &describe_event(event),
             );
-            // ★ 本地补丁（owner）：200 信封里的裸 401/403 同样触发整池暂停（与 HTTP 非 2xx 路径一致）。
-            let cooldown_ms = state.config.read().await.auth_reject_pool_cooldown_ms;
-            if let Some(until) = state
-                .trip_auth_reject_cooldown(region, now_ms, cooldown_ms)
-                .await
-            {
-                buddy_switch_core::modules::runtime_log::warn(
-                    "wb-chat",
-                    format!(
-                        "信封内裸 401/403（uid={uid} status={}）→ 整池暂停转发 {}s（至 {}），不换号",
-                        envelope.status,
-                        cooldown_ms / 1000,
-                        until
-                    ),
-                );
-            }
+            // ★ 本地补丁（owner）：200 信封里的裸 401/403 同样走单号处置（与 HTTP 非 2xx 路径一致）。
+            let outcome = isolate_after_auth_rejection(region, uid, &describe_event(event), now_ms);
+            buddy_switch_core::modules::runtime_log::warn(
+                "wb-chat",
+                format!(
+                    "信封内裸 401/403（uid={uid} status={}）→ {outcome}（不换号、不影响其它账号）",
+                    envelope.status
+                ),
+            );
         }
         UpstreamEvent::SessionDead => {
             let _ = crate::risk_controls::pause_account(
@@ -2145,6 +2103,8 @@ pub async fn note_envelope_failure(
                 "gateway",
                 &describe_event(event),
             );
+            // 12153 / Offline user session：同样落「会话已失效」标记（单号隔离 + 卡片标识）。
+            account::mark_session_revoked_by_uid_for(region, uid, now_ms);
         }
         UpstreamEvent::SoftRate {
             reset_at_ms,
@@ -2212,6 +2172,66 @@ pub(crate) fn is_model_level(event: &UpstreamEvent) -> bool {
     )
 }
 
+/// 账号级限制 / 封禁的**保守**文案标记（仅用于 401/403 拒绝体）。
+///
+/// 这些短语只在「账号本身被停用/封禁」时出现；裸 401 HTML / 12153 / `invalid_grant`
+/// 都属于会话级，不在此列。命中即走「账号受限」深红态（重登通常也救不回来）。
+const ACCOUNT_RESTRICTED_MARKERS: &[&str] = &[
+    "account has been banned",
+    "account is banned",
+    "account banned",
+    "account suspended",
+    "account is suspended",
+    "account disabled",
+    "account has been disabled",
+    "账号已被封禁",
+    "账号被封禁",
+    "账号已被停用",
+    "账号已被限制",
+    "账号被封",
+];
+
+/// 401/403 的拒绝体是否给出**账号级**限制信号。
+fn account_restriction_signal(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ACCOUNT_RESTRICTED_MARKERS
+        .iter()
+        .any(|marker| lower.contains(marker))
+}
+
+/// 裸 401/403 之后的**单号**处置（不整池暂停、不换号）：
+///
+/// - 命中账号级限制信号 ⇒ `account_restricted` 标记（深红「账号受限」）；
+/// - 否则 ⇒ 会话级作废：`needs_relogin=true` + `session_revoked_at`（卡片红「会话已失效 · 需重登」，池按 `needs_relogin` 只跳过该号）。
+///
+/// 返回一句给运行日志用的结果描述。
+fn isolate_after_auth_rejection(
+    region: Region,
+    uid: &str,
+    detail: &str,
+    now_ms: i64,
+) -> &'static str {
+    if uid.trim().is_empty() {
+        return "未选到账号，忽略";
+    }
+    if account_restriction_signal(detail) {
+        let short = crate::error::truncate_with_marker(detail, 200);
+        let changed = account::mark_account_restricted_by_uid_for(region, uid, &short, now_ms);
+        if changed {
+            "标记账号受限并单号隔离"
+        } else {
+            "账号受限（此前已标记）"
+        }
+    } else {
+        let changed = account::mark_session_revoked_by_uid_for(region, uid, now_ms);
+        if changed {
+            "标记会话失效并单号隔离（需重登）"
+        } else {
+            "会话失效（此前已标记）"
+        }
+    }
+}
+
 /// 事件 → 一句可读原因（写进 `attempts[]`，给用户自查用）。
 fn describe_event(event: &UpstreamEvent) -> String {
     match event {
@@ -2228,9 +2248,9 @@ fn describe_event(event: &UpstreamEvent) -> String {
         UpstreamEvent::Server => "5xx 上游异常 → 计入熔断".to_string(),
         UpstreamEvent::Timeout => "请求超时 → 计入熔断并换号（换模型可能更有效）".to_string(),
         UpstreamEvent::SessionDead => "12153 会话失效 → 三振禁用".to_string(),
-        // 401/403 是**该账号的凭据**被拒：冷却该账号，但当前请求不换号。
+        // 401/403 是**该账号的凭据**被拒：本请求不换号；只把该号标成会话失效并单号隔离。
         UpstreamEvent::AuthRejected => {
-            "401/403 凭据被拒 → 整池暂停转发（不换号；冷却期内不向上游发请求）".to_string()
+            "401/403 凭据被拒 → 标记该号会话失效并单号隔离（不换号、不影响其它账号）".to_string()
         }
         UpstreamEvent::Client => "4xx 调用方错误（不换号）".to_string(),
     }
@@ -3618,13 +3638,13 @@ mod tests {
     }
 
     /// 账号级失败（会话失效 / 额度不足 / 限流 / 上游抖动）必须换号重试；
-    /// 参数错不换号；**裸 401/403（AuthRejected）也不换号**（改为整池暂停，见 should_rotate）。
+    /// 参数错不换号；**裸 401/403（AuthRejected）也不换号**（改为单号隔离，见 should_rotate）。
     #[test]
     fn account_level_failures_rotate_accounts() {
         use crate::pool::UpstreamEvent;
         assert!(
             !should_rotate(&UpstreamEvent::AuthRejected, 0),
-            "裸 401/403 必须停手 + 整池暂停，不能再换号送人头"
+            "裸 401/403 必须停手 + 单号隔离（标记需重登），不能再换号送人头"
         );
         assert!(!should_rotate(&UpstreamEvent::AuthRejected, 5));
         assert!(should_rotate(&UpstreamEvent::SessionDead, 0));
@@ -3638,10 +3658,22 @@ mod tests {
         ));
         // 对照：参数错（400/422）仍然不换号 —— 换号只是把同一份坏参数喂给下一个号。
         assert!(!should_rotate(&UpstreamEvent::Client, 0));
+        let text = describe_event(&UpstreamEvent::AuthRejected);
         assert!(
-            describe_event(&UpstreamEvent::AuthRejected).contains("整池暂停"),
-            "用户可见说明必须与整池暂停策略一致"
+            text.contains("单号隔离"),
+            "用户可见说明必须与单号隔离策略一致：{text}"
         );
+    }
+
+    /// 账号级限制信号只在明确文案命中时才判「账号受限」；APISIX 裸 401 HTML 是会话级。
+    #[test]
+    fn account_restriction_signal_is_conservative() {
+        assert!(!account_restriction_signal(
+            "<html><head><title>401 Authorization Required</title></head><body>openresty</body></html>"
+        ));
+        assert!(!account_restriction_signal("12153: refresh token revoked"));
+        assert!(account_restriction_signal("{\"message\":\"Account has been banned\"}"));
+        assert!(account_restriction_signal("该账号已被封禁"));
     }
 }
 

@@ -3,6 +3,29 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.272330-owner-guard-v2] — 2026-12-27
+
+裸 401/403 的处置从「整池暂停」改为「单号隔离」，并给账号卡片加上三级凭据态。
+
+### Changed
+
+- **裸 401/403 单号隔离**（`crates/buddy-switch-gateway/src/routes/relay.rs`）：不再整池暂停 15 分钟。
+  仅把当前账号标记 `needs_relogin` + `needs_relogin_reason=session_revoked` + `session_revoked_at`，
+  网关池按 `needs_relogin` 硬过滤只跳过该号；本请求仍不换号，其它账号照常可用。
+  配置键 `auth_reject_pool_cooldown_ms` 仍被解析（兼容旧配置），但不再触发整池暂停。
+- **12153 / Offline user session**：同样落 `session_revoked_at`（单号隔离 + 卡片可显示存活时长）。
+
+### Added
+
+- **账号级受限 / 封禁**（保守判定）：仅当上游 401/403 拒绝体命中明确账号级短语（如 `account banned`、
+  `账号已被封禁`）才写 `account_restricted` + `account_restricted_reason`，卡片走深红「账号受限」态；
+  APISIX 裸 401 HTML / 12153 仍视为会话级。
+- **账号元数据**：`account_meta` 新增 `sessionRevokedAt`、`accountRestricted`、`accountRestrictedReason`；
+  刷新成功 / 重登 / 桌面镜像恢复时清理 `session_revoked_at`。
+- **卡片三级凭据态**（`src/lib/session-status.ts`）：账号受限（深红）> 会话已失效（红）> 过期 > 需重登；
+  会话失效时显示作废时间、该会话存活时长（`refreshedAt` → `sessionRevokedAt`）与「立即重登」入口。
+  附 vitest 用例 `src/lib/__tests__/session-status.test.ts`。
+
 ## [v2026.12.27-owner-guard-v2] — 2026-12-27
 
 首个公开版本。基线：上游 `main` @ `c985474c`（上游发布 `v2026.12.261518`）。仓库已重写为「上游历史 + 单个整理提交」，历史中的个人路径/账号昵称已清理。

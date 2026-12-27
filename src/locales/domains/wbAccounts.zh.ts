@@ -112,6 +112,16 @@ export const zh = {
   "wbAccounts.card.notCheckedIn": "今日未签到",
   "wbAccounts.card.needRelogin": "需重新登录",
   "wbAccounts.card.tokenExpired": "凭据已过期",
+  // 2026-12-27：凭据态三级标识 —— 会话失效（红）/ 账号受限（深红）/ BS 自身限流（黄，见 localRiskGate）。
+  "wbAccounts.card.sessionInvalidated": "会话已失效 · 需重登",
+  "wbAccounts.card.sessionInvalidatedHint":
+    "上游作废了这次登录的会话（401/12153）。账号本身没有封禁，积分与签到正常，扫码重新登录即可恢复。",
+  "wbAccounts.card.sessionInvalidatedDetail":
+    "会话已于 {time} 被上游作废{alive} · 账号本身正常，扫码重登即可恢复",
+  "wbAccounts.card.sessionAlive": "（该会话存活 {duration}）",
+  "wbAccounts.card.reloginNow": "扫码重登",
+  "wbAccounts.card.accountRestricted": "账号受限",
+  "wbAccounts.card.accountRestrictedDetail": "该账号被上游限制或封禁：{reason}",
   // 桌面独占守卫：与 WorkBuddy 桌面端同号的账号被冻结，不参与账号池轮换（desktop_guard.rs）。
   "wbAccounts.card.desktopConflict": "与 WorkBuddy 冲突",
   "wbAccounts.card.desktopConflictHint":
