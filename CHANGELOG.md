@@ -3,6 +3,36 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.272336-owner-guard-v2.2] — 2026-12-28
+
+接入本机 WorkBuddy 的 `turing-sdk` 生成 `X-Device-Token`，把 CN 请求形态对齐官方 5.13.2，并新增会话上报/心跳保活。
+
+### Added
+
+- **设备令牌模块**（`crates/buddy-switch-core/src/modules/device_token.rs`）
+  - 自动发现本机 WorkBuddy 安装（优先 `versions/` 下版本化主程序及 `resources/app.asar.unpacked/native/turing-sdk`，也支持 `WORKBUDDY_TURING_SDK_DIR` 指定）。
+  - 通过 `ELECTRON_RUN_AS_NODE=1` 子进程调用 SDK，取回 `v3:` 前缀设备令牌；4 分钟刷新一次，失败指数退避（30s 起，上限 300s），输出长度/前缀诊断。
+  - 只接受 `domestic` 变体；从本机 `cli/product.json` 读取 `channelId=109144`、产品名与版本。
+- **请求头注入**：CN 的 chat（`account.rs`）、refresh（`refresh.rs` / `upstream.rs`）、models（`upstream.rs`）请求在拿到令牌时附加 `X-Device-Token`；空值等同缺失。
+- **官方 CN 形态对齐**（`identity.rs`、`refresh.rs`）
+  - UA 与 `X-IDE-Version` 收敛为本机安装版本（`5.13.2`，CLI `2.185.0`），不再按 uid 分散版本号。
+  - CN 刷新 URL 与请求头集合对齐官方（`WorkBuddy/5.13.2 ... CLI/2.185.0`、`X-Auth-Refresh-Source: plugin`、`X-Product: SaaS`、`X-Domain`、`X-User-Id`、`X-Refresh-Token`、`X-Device-Token`）。
+- **会话上报与心跳**（`crates/buddy-switch-core/src/modules/session_presence.rs`）
+  - `POST /v2/plugin/auth/sessions/report` 与 `/sessions/heartbeat`，按上游 issue #361 规格带齐官方头（`X-Client-*`、`X-Request-Id`、`X-Device-*`、`X-Device-Token`）。
+  - 设备指纹 `deviceId|deviceName|uid|enterpriseId` 变化时才重新上报；`next_heartbeat_seconds` 夹到 10–3600s，失败按 30s×2^(n-1) 退避（上限 300s，404/501 固定 1800s）；状态落盘 `session_presence.json`。
+  - 保活循环中，2 小时内有过新鲜心跳的 CN 账号跳过无条件 refresh。
+- **后台任务**：`background.rs` 新增 `TaskKind::SessionPresence`（30s 周期），桌面端与服务端两宿主均实现。
+- **诊断**：`GET /health` 增加 `deviceToken` 实时状态（`available` / `tokenLength` / `tokenPrefix` / `sdk` / `failures` / `lastError`）；诊断包增加静态 `deviceToken` 信息。
+
+### Fixed
+
+- SDK 发现逻辑修复：启动器 `WorkBuddy.exe` 同目录无 `resources` 时，回退扫描 `versions/*` 按版本降序选取。
+
+### 说明
+
+- CN 版本固定值与官方安装版本绑定；更换 WorkBuddy 版本后会自动跟随本机 `cli/package.json` 与目录名。
+- 令牌仅在进程内缓存，不落盘。
+
 ## [v2026.12.272330-owner-guard-v2] — 2026-12-27
 
 裸 401/403 的处置从「整池暂停」改为「单号隔离」，并给账号卡片加上三级凭据态。
