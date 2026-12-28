@@ -1,0 +1,14 @@
+{
+  "version": "2026.12.281658",
+  "publishedAt": "2026-12-28T16:58:31+08:00",
+  "sections": [
+    {
+      "title": "变更",
+      "items": [
+        "fix(release): keep env when invoking sub-bash (msys64 bash drops env vars)",
+        "feat(release): auto-publish script (detect new commits, bump version, notes, build, publish)"
+      ]
+    }
+  ],
+  "history": []
+}
