@@ -75,19 +75,15 @@ fi
 cd "$REPO" || die "仓库不存在：$REPO"
 
 # ---- 1. 互斥锁（防并发构建/发布） ----
-LOCK="$LOG_DIR/auto-publish.lock"
-if ! mkdir "$LOCK" 2>/dev/null; then
-  OLD_PID="$(cat "$LOCK/pid" 2>/dev/null || echo 0)"
-  if [ "$OLD_PID" != "0" ] && kill -0 "$OLD_PID" 2>/dev/null; then
+LOCK="$LOG_DIR/auto-publish.pid"
+if [ -f "$LOCK" ]; then
+  OLD_PID="$(tr -d '[:space:]' < "$LOCK" 2>/dev/null || echo 0)"
+  if [ -n "$OLD_PID" ] && [ "$OLD_PID" != "0" ] && kill -0 "$OLD_PID" 2>/dev/null; then
     log "已有发布进程在运行（pid=$OLD_PID），本次跳过"
     exit 0
   fi
-  log "清理陈旧锁（pid=$OLD_PID 已不在）"
-  rm -rf "$LOCK"
-  mkdir "$LOCK" 2>/dev/null || { log "无法取得锁，跳过"; exit 0; }
 fi
-echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK" 2>/dev/null || true' EXIT
+echo $$ > "$LOCK"
 
 log "开始检查（HEAD=$(git rev-parse --short HEAD) 分支=$(git rev-parse --abbrev-ref HEAD)）"
 
@@ -236,7 +232,7 @@ PUBLISH_ARGS="$TAG"
 [ "$NO_PUSH" = "1" ] && PUBLISH_ARGS="$PUBLISH_ARGS --no-push"
 
 log "调用 publish-release.sh $PUBLISH_ARGS"
-bash scripts/desktop-guard/publish-release.sh $PUBLISH_ARGS
+"${BASH:-bash}" scripts/desktop-guard/publish-release.sh $PUBLISH_ARGS
 RC=$?
 if [ "$RC" -ne 0 ]; then
   log "publish-release.sh 失败（exit=$RC），下次运行会自动重试"

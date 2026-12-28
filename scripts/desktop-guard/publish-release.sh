@@ -162,7 +162,7 @@ echo "安装包：$INSTALLER ($(du -h "$INSTALLER" | cut -f1))"
 log "3/6 生成 updater 清单"
 rm -f "$BUNDLE_DIR/latest.json" "$BUNDLE_DIR"/latest-*.json 2>/dev/null || true
 UPDATE_OS=windows UPDATE_ARCH=x86_64 UPDATE_VERSION="$VERSION" BUNDLE_DIR="$BUNDLE_DIR" \
-  sh scripts/gen-update-json.sh "$OWNER" "$GITHUB_REPO"
+  "${BASH:-bash}" scripts/gen-update-json.sh "$OWNER" "$GITHUB_REPO"
 if command -v python >/dev/null 2>&1; then
   python scripts/merge-update-manifests.py "$BUNDLE_DIR"
 else
