@@ -76,15 +76,22 @@ cargo +stable-x86_64-pc-windows-gnu build --release -p buddy-switch-rust
 覆盖 `%LOCALAPPDATA%\BuddySwitch\buddy-switch-rust.exe`；随 exe 需要同目录的
 `WebView2Loader.dll` 及 OpenSSL 运行库（按实际构建产物补全）。
 
-## 更新检查与本地升级流程（v2 守卫专用）
+## 更新检查与公开放布流程
 
-- 自动检查间隔从上游的 30 分钟改为 **6 小时**（`src/lib/update-preference.ts`），
-  设置页的开关与手动检查保留。
-- 发现上游新版本时的弹窗**禁用「立即升级」**：官方安装包是未带守卫的官方版，安装会覆盖 v2 守卫。
-  弹窗改为「复制同步指令」，复制后到 WorkBuddy 对话粘贴执行一键脚本。
-- 一键脚本：`scripts/desktop-guard/sync-upstream-v2.sh`（用法与参数见 `docs/guides/UPGRADE-V2.md`）。
-  流程：fetch 上游 → rebase v2 守卫（冲突则中止并提示）→ `desktop_guard` 单测 → tsc + vite 构建 →
-  release 构建 → 导出 exe 到 `$DIST`（默认 `../dist/bs-fix`）并尝试覆盖安装目录（被占用时提示手动覆盖）→
-  推送 fork 仓库 `main` 与标签 `<上游标签>-owner-guard-v2`（`--no-push` 可跳过推送）。
-- 私有 fork 仓库不能直接作为 Tauri 自动更新源（私有 Release 资产需鉴权，updater 拉不到），
-  因此更新始终走「本地跑脚本 + 手动/脚本覆盖 exe」；若你的 fork 是公开的，也可自行把 Release 设为更新源。
+- 自动检查间隔为 **6 小时**（`src/lib/update-preference.ts`），设置页的开关与手动检查保留。
+- 默认更新源是本仓库 `Marbledwhite/workbuddy-switch`（后端 `update.rs`、前端 `src/lib/update.ts`、托盘入口一致），
+  设置页仍可改 `github_config.json` 的 `owner/repo/proxy` 指向其它公开仓库。
+- 发现新版本时，弹窗直接提供「立即升级」：Tauri updater 从本仓库最新 Release 读 `latest.json`，下载并校验
+  签名后的 NSIS 安装包，覆盖安装到当前安装目录（保留账号与配置）。签名公钥内置在 `tauri.conf.json`，
+  私钥保存在本机 `~/.buddy-switch/buddy-switch-updater.key`（不入库）。
+- 「复制同步指令」保留两种模式：
+  - **跟随本仓库（Marbledwhite）**：拉取本仓库最新 `main`，自行构建/发布；
+  - **同步 NextAgentX 上游**：复制原一键脚本指令，走 `scripts/desktop-guard/sync-upstream-v2.sh`
+    （fetch 上游 → rebase v2 守卫 → 单测 → 构建 → 导出 exe → 推送 `main` 与 tag）。
+- 发布公开版：`bash scripts/desktop-guard/publish-release.sh <tag>`。脚本会签名打包、生成
+  `latest.json` / `latest-windows-x86_64.json` / `release-notes.json`、推送 `main` 与 tag，并上传 GitHub Release。
+  本机日常覆盖构建仍可继续用 `sync-upstream-v2.sh` 或手动替换 exe；公开发布只需在有新版本时跑发布脚本。
+- 本地 `taskkill` 后替换 `%LOCALAPPDATA%\BuddySwitch\buddy-switch-rust.exe` 的流程不受影响；安装包安装位置同为
+  `%LOCALAPPDATA%\BuddySwitch\`，并附带 `WebView2Loader.dll`、`libcrypto-4-x64.dll`、`libssl-3-x64.dll`。
+- 版本号仍跟随上游基线（`package.json` / `src-tauri/Cargo.toml` / `tauri.conf.json` 三处一致）。同一上游基线
+  再发修复版前，先用 `node scripts/stamp-version.mjs <新版本>` 递增版本号并提交，否则已安装用户收不到更新提示。

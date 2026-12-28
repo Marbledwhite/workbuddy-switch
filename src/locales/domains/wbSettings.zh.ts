@@ -255,9 +255,11 @@ export const zh = {
   "wbSettings.update.openDownloadPage": "打开下载页",
   "wbSettings.update.errorProxyHint": "若本机需要代理，可在「全局设置 → 更新代理」里填写后重试；也可以直接打开下载页手动安装。",
   "wbSettings.update.viewFullNotes": "查看完整发布说明",
-  "wbSettings.update.v2Hint": "本机为 v2 守卫版：安装官方包会覆盖桌面独占守卫。请复制同步指令到 WorkBuddy 对话，执行一键脚本（拉取上游 + 移植守卫 + 单测 + 导出 exe）。",
+  "wbSettings.update.v2Hint": "本构建是 Marbledwhite 的公开加固版：点「立即升级」会下载本仓库 Release 的签名安装包并覆盖安装，数据不受影响。若要从源码自建或同步 NextAgentX 上游，请用「复制同步指令」。",
   "wbSettings.update.v2Sync": "复制同步指令",
   "wbSettings.update.v2Copied": "同步指令已复制，去 WorkBuddy 对话粘贴执行",
+  "wbSettings.update.syncFollow": "跟随本仓库（Marbledwhite）",
+  "wbSettings.update.syncUpstream": "同步 NextAgentX 上游",
 
   // ---- 升级弹窗里的支持卡（「更新完全免费」必须在前）----
   "wbSettings.support.title": "支持 Buddy Switch",

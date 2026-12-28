@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowUpCircle, Copy, ExternalLink, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
+import { ArrowUpCircle, ChevronDown, Copy, ExternalLink, Loader2, RefreshCw, TriangleAlert } from "lucide-react";
 import type { DownloadEvent } from "@tauri-apps/plugin-updater";
 
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import {
   Dialog,
   DialogContent,
@@ -53,11 +59,15 @@ type UpdateStage = "available" | "checking" | "downloading" | "latest" | "ready"
 const UPDATE_CHECK_TIMEOUT_MS = 15_000;
 
 /**
- * v2 守卫版标记：本构建禁用官方的「立即升级」（官方安装包会覆盖桌面独占守卫，
- * 退化成无守卫的官方版）。发现新版本时只提供「复制同步指令」，由 WorkBuddy
- * 对话执行一键脚本：拉取上游 main → 重移植 v2 守卫 → 单测 → 导出 exe。
+ * 公开版默认提供「立即升级」：下载本仓库（Marbledwhite）Release 里签名的安装包，
+ * 走 Tauri updater 覆盖安装。同步指令仍保留，分两种模式：
+ *   - follow：拉取本仓库 main，自己构建/发布加固版；
+ *   - upstream：拉取 NextAgentX 上游 main，重移植 v2 桌面独占守卫（本地自建用）。
  */
-const V2_GUARD_BUILD = true;
+const SYNC_PROMPT_FOLLOW =
+  "Buddy Switch（Marbledwhite 加固版）有新版本 v{latest}（本机当前 v{current}）。请拉取 https://github.com/Marbledwhite/workbuddy-switch 最新 main，结合本机需求覆盖构建、跑单测，并导出 exe / 发布本仓库 Release 更新包（安装包 + latest.json）。";
+const SYNC_PROMPT_UPSTREAM =
+  "上游 Buddy Switch 有新版本 v{latest}（本机当前 v{current}，带 v2 桌面独占守卫）。请执行一键脚本：拉取 NextAgentX 最新 main，保留并重移植 v2 桌面独占守卫，跑单测，构建并导出 exe，推送私人仓库 main 与标签。";
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -208,11 +218,14 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
 
   const percent = total > 0 ? Math.min(100, Math.round((received / total) * 100)) : null;
 
-  /** 复制给 WorkBuddy 对话的同步指令（v2 守卫版走本地脚本，不走官方安装包）。 */
-  async function copySyncPrompt() {
+  /** 复制给 WorkBuddy 对话的同步指令：follow = 跟随本仓库加固版；upstream = 同步 NextAgentX 上游。 */
+  async function copySyncPrompt(mode: "follow" | "upstream") {
     const latest = update?.latest ?? "?";
     const current = update?.current ?? "?";
-    const prompt = `上游 Buddy Switch 有新版本 v${latest}（本机当前 v${current}，带 v2 桌面独占守卫）。请执行一键脚本：拉取 NextAgentX 最新 main，保留并重移植 v2 桌面独占守卫，跑单测，构建并导出 exe，推送私人仓库 main 与标签。`;
+    const template = mode === "follow" ? SYNC_PROMPT_FOLLOW : SYNC_PROMPT_UPSTREAM;
+    const prompt = template
+      .replace(/\{latest\}/g, latest)
+      .replace(/\{current\}/g, current);
     await copyText(prompt, t("wbSettings.update.v2Copied"));
   }
 
@@ -339,7 +352,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               都在版本说明上方，说明仍完整可读，只是整体下移。 */}
           {stage === "available" && <SupportStrip />}
 
-          {stage === "available" && V2_GUARD_BUILD && (
+          {stage === "available" && (
             <div
               className="rounded-md border border-primary/30 bg-primary/[0.05] p-3 text-xs leading-relaxed text-muted-foreground"
               data-v2-guard-hint
@@ -429,7 +442,7 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
             ))}
         </div>
 
-        <div className="flex items-center gap-2 border-t border-border bg-card-2 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-t border-border bg-card-2 px-4 py-3">
           {stage === "available" && (
             <>
               <Button variant="ghost" size="sm" onClick={() => void openRelease()}>
@@ -440,17 +453,27 @@ export function UpdateInstallDialog({ open, onOpenChange, update }: UpdateInstal
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 {t("wbSettings.update.later")}
               </Button>
-              {V2_GUARD_BUILD ? (
-                <Button onClick={() => void copySyncPrompt()}>
-                  <Copy />
-                  {t("wbSettings.update.v2Sync")}
-                </Button>
-              ) : (
-                <Button onClick={() => void startInstall()}>
-                  <ArrowUpCircle />
-                  {t("wbSettings.update.startNow")}
-                </Button>
-              )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="outline">
+                    <Copy />
+                    {t("wbSettings.update.v2Sync")}
+                    <ChevronDown />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="z-[70]">
+                  <DropdownMenuItem onSelect={() => void copySyncPrompt("follow")}>
+                    {t("wbSettings.update.syncFollow")}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => void copySyncPrompt("upstream")}>
+                    {t("wbSettings.update.syncUpstream")}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button onClick={() => void startInstall()}>
+                <ArrowUpCircle />
+                {t("wbSettings.update.startNow")}
+              </Button>
             </>
           )}
 

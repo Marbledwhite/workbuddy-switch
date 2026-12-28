@@ -192,7 +192,7 @@ flowchart TB
 
 | Form | How to get it | Notes |
 | --- | --- | --- |
-| **Desktop app** | Download from [this fork's Releases](https://github.com/Marbledwhite/workbuddy-switch/releases/latest) or [upstream Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest) | Packaged with Tauri; this fork adds the owner-guard v2 and gateway hardening |
+| **Desktop app** | Download `BuddySwitch_*_x64-setup.exe` from [this fork's Releases](https://github.com/Marbledwhite/workbuddy-switch/releases/latest) (or [upstream Releases](https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest)) | Packaged with Tauri; this fork adds the owner-guard v2 and gateway hardening; once installed, in-app "Install now" auto-updates to later signed builds published in this repo |
 | **webui** | [CLI binary from Releases](docs/guides/LINUX-WEBUI-FALLBACK.md) or build from source (below) | Same frontend bundle as the desktop app, served over local HTTP |
 | **Docker** | Pull the prebuilt image `ghcr.io/nextagentx/buddy-switch` (amd64 / arm64) | The container runs the **headless server** (webui + API gateways), **not** the desktop switcher; see [Docker deployment](docs/guides/DOCKER.md) |
 | **Online demo** | [GitHub Pages](https://nextagentx.github.io/qoder-trae-workbuddy-switch/) | Read-only demo; accounts and usage are fictional |

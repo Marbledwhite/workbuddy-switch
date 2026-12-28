@@ -37,7 +37,7 @@
     "active": true,
     "targets": "all",
     "createUpdaterArtifacts": true,
-    "publisher": "NextAgentX",
+    "publisher": "Marbledwhite",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -48,11 +48,11 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgzNTE1NDY4Q0RBNDE2QTQKUldTa0ZxVE5hRlJSZzUvTVlOWlF5UklxTVE3MXkvL1E3OVZTRHNQVzdkZ0k2MHcwWkVXdjdzVFAK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI5MERDRUUxNzIzMzkzODQKUldTRWt6Tnk0YzROdVlnN0pCTGl1cFhZclVLSWF6cDhzTUdUS2JwaXg2RFZRQVl2N3pQRmhLS2oK",
       "endpoints": [
-        "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest.json",
-        "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest-{{target}}-{{arch}}.json",
-        "https://github.com/NextAgentX/qoder-trae-workbuddy-switch/releases/latest/download/latest-macos-{{arch}}.json"
+        "https://github.com/Marbledwhite/workbuddy-switch/releases/latest/download/latest.json",
+        "https://github.com/Marbledwhite/workbuddy-switch/releases/latest/download/latest-{{target}}-{{arch}}.json",
+        "https://github.com/Marbledwhite/workbuddy-switch/releases/latest/download/latest-macos-{{arch}}.json"
       ]
     }
   }

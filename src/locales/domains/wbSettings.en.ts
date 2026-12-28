@@ -248,9 +248,11 @@ export const en = {
   "wbSettings.update.openDownloadPage": "Open download page",
   "wbSettings.update.errorProxyHint": "If this machine needs a proxy, set it in Global settings → Update proxy and retry; you can also open the download page and install manually.",
   "wbSettings.update.viewFullNotes": "View full release notes",
-  "wbSettings.update.v2Hint": "This is the v2 guard build: installing the official package would overwrite the desktop-owner guard. Copy the sync prompt and run the one-click script in your WorkBuddy chat (upstream rebase + guard port + tests + exe export).",
+  "wbSettings.update.v2Hint": "This is Marbledwhite's public hardened build: Install now downloads the signed package from this repository's Releases and installs over the current app without touching your data. To build from source or sync the NextAgentX upstream, use Copy sync prompt.",
   "wbSettings.update.v2Sync": "Copy sync prompt",
   "wbSettings.update.v2Copied": "Sync prompt copied — paste it in WorkBuddy chat",
+  "wbSettings.update.syncFollow": "Follow this repo (Marbledwhite)",
+  "wbSettings.update.syncUpstream": "Sync NextAgentX upstream",
 
   // ---- Support card inside the update dialog ----
   "wbSettings.support.title": "Support Buddy Switch",

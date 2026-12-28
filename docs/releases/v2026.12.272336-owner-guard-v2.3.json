@@ -1,0 +1,24 @@
+{
+  "version": "2026.12.272336",
+  "publishedAt": "2026-12-28T16:45:00+08:00",
+  "sections": [
+    {
+      "title": "更新与分发",
+      "items": [
+        "默认更新源改为 Marbledwhite/workbuddy-switch；公开版恢复「立即升级」，从本仓库 Release 下载签名安装包自动更新",
+        "同步指令保留两种模式：跟随本仓库（Marbledwhite）构建发布 / 同步 NextAgentX 上游并重移植 v2 守卫",
+        "新增发布脚本：签名打包 → 生成 latest.json 与 release-notes.json → 推送 main 与 tag → 上传 Release 资产"
+      ]
+    },
+    {
+      "title": "设备令牌与会话保活",
+      "items": [
+        "自动发现本机 WorkBuddy 的 turing-sdk，通过 ELECTRON_RUN_AS_NODE 子进程取回 v3 设备令牌",
+        "CN 的 chat / refresh / models 请求携带 X-Device-Token；令牌 4 分钟刷新并支持失败退避",
+        "CN UA 与版本对齐官方 5.13.2（CLI 2.185.0）；refresh URL 与请求头对齐官方插件形态",
+        "新增 sessions/report 与 sessions/heartbeat：官方头族、设备指纹、失败退避；新鲜心跳跳过无条件 refresh"
+      ]
+    }
+  ],
+  "history": []
+}

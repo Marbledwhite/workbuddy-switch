@@ -3,6 +3,26 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.272336-owner-guard-v2.3] — 2026-12-28
+
+公开版分发与自动更新补齐：安装包直接发布在本仓库 Release，应用内可一键升级到 Marbledwhite 加固版。
+
+### Added
+
+- **公开发布与自动更新**：默认更新源切换为 `Marbledwhite/workbuddy-switch`（`update.rs`、`src/lib/update.ts`、托盘入口）；
+  升级弹窗恢复「立即升级」（Tauri updater 下载本仓库 Release 的签名 NSIS 安装包并覆盖安装，数据不受影响）；
+  「复制同步指令」保留两种模式：跟随本仓库（Marbledwhite）或同步 NextAgentX 上游。
+- **发布脚本** `scripts/desktop-guard/publish-release.sh`：release 构建并签名 → 生成 `latest.json` /
+  `latest-windows-x86_64.json` / `release-notes.json` → 推送 `main` 与 tag → 上传 GitHub Release 资产。
+- **updater 配置**：`src-tauri/tauri.conf.json` 切换为本仓库公钥与 endpoints，publisher 改为 Marbledwhite；
+  打包时由临时配置把 `libcrypto-4-x64.dll`、`libssl-3-x64.dll`、`WebView2Loader.dll` 装入安装目录。
+
+### 说明
+
+- 签名私钥保存在本机 `~/.buddy-switch/buddy-switch-updater.key`，不进入仓库。
+- 版本号仍跟随上游基线（本版为 `2026.12.272336`）；同一基线再次发布修复前需递增版本号，
+  否则已安装用户收不到更新提示（updater 按 semver 比较，与 tag 后缀无关）。
+
 ## [v2026.12.272336-owner-guard-v2.2] — 2026-12-28
 
 接入本机 WorkBuddy 的 `turing-sdk` 生成 `X-Device-Token`，把 CN 请求形态对齐官方 5.13.2，并新增会话上报/心跳保活。
