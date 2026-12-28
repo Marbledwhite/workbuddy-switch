@@ -597,7 +597,7 @@ impl UpstreamClient {
         signal: Option<watch::Receiver<bool>>,
         method: reqwest::Method,
     ) -> UpstreamChatResult {
-        let user_agent = match self.resolve_chat_ua(region) {
+        let user_agent = match self.resolve_chat_ua_for(region, acc) {
             Ok(ua) => ua,
             Err(message) => {
                 return UpstreamChatResult::Err {
@@ -644,7 +644,7 @@ impl UpstreamClient {
         signal: Option<watch::Receiver<bool>>,
         extra_headers: Option<&HashMap<String, String>>,
     ) -> UpstreamChatResult {
-        let user_agent = match self.resolve_chat_ua(region) {
+        let user_agent = match self.resolve_chat_ua_for(region, acc) {
             Ok(ua) => ua,
             Err(message) => {
                 return UpstreamChatResult::Err {
@@ -1087,6 +1087,21 @@ impl UpstreamClient {
             });
         }
         Ok(Credits { total, accounts })
+    }
+
+    /// 按账号解析 chat UA：CN 用每号稳定指纹（与 `X-IDE-Version` 同源），Global 保留机器级。
+    fn resolve_chat_ua_for(&self, region: Region, acc: &Value) -> Result<String, String> {
+        if region == Region::Cn {
+            let identity = identity::account_chat_identity(region, acc);
+            if let Ok(ua) = identity::chat_user_agent(
+                region,
+                &identity.client_version,
+                identity.cli_version.as_deref(),
+            ) {
+                return Ok(ua);
+            }
+        }
+        self.resolve_chat_ua(region)
     }
 
     fn resolve_chat_ua(&self, region: Region) -> Result<String, String> {

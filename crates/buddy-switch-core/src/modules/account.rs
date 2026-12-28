@@ -10,6 +10,7 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use crate::modules::config::{atomic_write, now_ms};
+use crate::modules::identity;
 use crate::modules::product::{scope_of_wb_region, Scope};
 use crate::modules::region::{
     accounts_file_for, accounts_trash_file_for, region_of, region_spec, Region,
@@ -1482,7 +1483,9 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
         headers.insert("X-Agent-Type".to_string(), "main".to_string());
         headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
         headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
-        headers.insert("X-IDE-Version".to_string(), "5.13.2".to_string());
+        // 每号稳定指纹：版本与 UA 共用 identity::cn_account_chat_identity，绝不各算一份。
+        let identity = identity::cn_account_chat_identity(account);
+        headers.insert("X-IDE-Version".to_string(), identity.client_version.clone());
         headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
         headers.insert("X-Product".to_string(), "SaaS".to_string());
         if let Some(uid) = get_str(account, "uid") {
@@ -1926,9 +1929,10 @@ mod tests {
             headers.get("X-IDE-Type").map(String::as_str),
             Some("WorkBuddy")
         );
+        // 每号稳定指纹：uid=u1 的 FNV-1a 落点为 5.12.5（与 identity 同源，不钉死旧常量）。
         assert_eq!(
             headers.get("X-IDE-Version").map(String::as_str),
-            Some("5.13.2")
+            Some("5.12.5")
         );
         // 安全红线：chat 头绝不携带 refresh token。
         assert!(!headers.contains_key("X-Refresh-Token"));

@@ -276,6 +276,58 @@ pub fn fallback_chat_identity(region: Region) -> ChatIdentity {
     }
 }
 
+/// CN 账号指纹可用的桌面版本池。
+///
+/// 全部取自官方更新日志里真实发布过的版本（5.12.5 / 5.13.2 / 5.14.0 / 5.14.1，
+/// 2026-11 ～ 2026-12）；**不凭空编版本号**。每个账号按 uid 稳定落在一个版本上
+/// ⇒ 同号永远同指纹，不同号分散到不同指纹，不再是「全池一组头」。
+pub const CN_FINGERPRINT_VERSIONS: &[&str] =
+    &["5.13.2", "5.14.0", "5.14.1", "5.12.5"];
+
+/// 唯一有抓包配对的 CLI 版本（5.13.2 ⇒ CLI/2.185.0）。
+const CN_PINNED_CLI_APP_VERSION: &str = "5.13.2";
+const CN_PINNED_CLI_VERSION: &str = "2.185.0";
+
+/// FNV-1a 64：稳定、无外部依赖（不能拿 `DefaultHasher` —— 它不保证跨进程/跨版本稳定）。
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 按账号 uid 派生**稳定**的 CN chat 身份（每号一份指纹）。
+///
+/// 选中的版本同时驱动 `User-Agent` 与 `X-IDE-Version`（两处共用本函数，不会错配）。
+/// `CLI/…` 只在选中 5.13.2 时附带（唯一有抓包依据的配对）；其它版本省略该 token
+/// —— `WorkBuddy/<v> WorkBuddy/<v>` 也是官方 `chat_user_agent` 的合法形态。
+pub fn cn_account_chat_identity(account: &serde_json::Value) -> ChatIdentity {
+    let uid = account.get("uid").and_then(|value| value.as_str()).unwrap_or("");
+    let index = if uid.is_empty() {
+        0
+    } else {
+        (fnv1a64(uid.as_bytes()) % CN_FINGERPRINT_VERSIONS.len() as u64) as usize
+    };
+    let client_version = CN_FINGERPRINT_VERSIONS[index].to_string();
+    let cli_version = (client_version == CN_PINNED_CLI_APP_VERSION)
+        .then(|| CN_PINNED_CLI_VERSION.to_string());
+    ChatIdentity {
+        client_version,
+        cli_version,
+    }
+}
+
+/// 按账号派生 chat 身份：CN 走每号稳定指纹；Global 沿用机器级解析。
+pub fn account_chat_identity(region: Region, account: &serde_json::Value) -> ChatIdentity {
+    if region == Region::Cn {
+        cn_account_chat_identity(account)
+    } else {
+        resolve_chat_identity(region)
+    }
+}
+
 /// 解析 chat 身份：已安装 App → 该 region 保存值 → 内置兜底。永不失败。
 pub fn resolve_chat_identity(region: Region) -> ChatIdentity {
     if region == Region::Cn {
@@ -385,6 +437,42 @@ mod tests {
             .unwrap(),
             "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
         );
+    }
+
+    /// 每号稳定指纹：同 uid 永远同版本/同 UA；不同 uid 分散到不同版本；CLI 只随 5.13.2 出现。
+    #[test]
+    fn cn_account_fingerprint_is_stable_and_spread_across_accounts() {
+        let account = |uid: &str| serde_json::json!({"uid": uid});
+        let ua_of = |uid: &str| {
+            let identity = cn_account_chat_identity(&account(uid));
+            chat_user_agent(
+                Region::Cn,
+                &identity.client_version,
+                identity.cli_version.as_deref(),
+            )
+            .unwrap()
+        };
+
+        // 同一 uid 多次解析完全一致。
+        assert_eq!(ua_of("u1"), ua_of("u1"));
+        assert_eq!(
+            ua_of("u1"),
+            "WorkBuddy/5.12.5 WorkBuddy/5.12.5",
+            "非 5.13.2 版本不得附带无抓包依据的 CLI token"
+        );
+        assert_eq!(
+            ua_of("11111111-2222-4333-8444-555555555555"),
+            "WorkBuddy/5.13.2 WorkBuddy/5.13.2 CLI/2.185.0"
+        );
+        // 四个测试 uid 应覆盖全部 4 个版本（分散而非撞成一组）。
+        let versions: std::collections::BTreeSet<String> = ["u1", "u2", "u3", "u4"]
+            .iter()
+            .map(|uid| cn_account_chat_identity(&account(uid)).client_version)
+            .collect();
+        assert_eq!(versions.len(), CN_FINGERPRINT_VERSIONS.len());
+        // 缺 uid 时稳定退化到首项，不 panic、不发出非法版本。
+        let fallback = cn_account_chat_identity(&account(""));
+        assert!(valid_app_version(&fallback.client_version));
     }
 
     #[test]

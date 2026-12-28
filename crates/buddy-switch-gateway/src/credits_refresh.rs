@@ -127,7 +127,57 @@ impl CreditFetcher for CoreCreditFetcher {
 ///
 /// 现在分三段：读锁算目标 → **无锁**取数 → 短暂写锁写回。
 pub async fn refresh_once(state: &GatewayState) -> usize {
-    refresh_pool(&state.pool, &CoreCreditFetcher, timeutil::now_ms()).await
+    // ★ 生产入口走**错峰**版：多账号不再在同一秒被打向同一出口 IP（同秒多号是最显眼的聚合特征）。
+    //   单测仍走不带节拍的 refresh_pool，不会被 sleep 拖慢。
+    refresh_pool_paced(&state.pool, &CoreCreditFetcher, timeutil::now_ms()).await
+}
+
+/// 本轮多账号查询的错峰窗口（毫秒）。
+///
+/// 一个账号一轮只查一次（间隔 30 分钟），把同一轮的目标摊在同一分钟内即可，
+/// 不足以构成限流，又能消除「同一秒 3 个号一起查积分」的突发特征。
+pub const STAGGER_WINDOW_MS: u64 = 45_000;
+
+/// FNV-1a 64：稳定、无外部依赖（不用 `DefaultHasher`，它不保证跨版本稳定）。
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// 给本轮目标算**逐号错峰延时**（毫秒，按目标顺序单调递增、互不重叠）。
+///
+/// 第 i 个目标占一个等宽时隙 `slot = STAGGER_WINDOW_MS / n`，在其时隙内加
+/// `[0, slot/3)` 的稳定抖动（按 uid 派生 ⇒ 同号每次同位置）。抖动上界 < slot/3
+/// ⇒ 相邻目标至少间隔 `2/3 slot`，n ≤ 45 时 ≥ 0.66s，不会撞在同一秒。
+/// 只有一个目标 / 空列表 ⇒ 全 0（不人为拖慢）。
+pub fn stagger_delays(uids: &[String]) -> Vec<u64> {
+    let n = uids.len();
+    if n <= 1 {
+        return vec![0; n];
+    }
+    let slot = (STAGGER_WINDOW_MS / n as u64).max(1);
+    let jitter_span = (slot / 3).max(1);
+    uids.iter()
+        .enumerate()
+        .map(|(index, uid)| {
+            let base = index as u64 * slot;
+            let jitter = fnv1a64(uid.as_bytes()) % jitter_span;
+            (base + jitter).min(STAGGER_WINDOW_MS)
+        })
+        .collect()
+}
+
+/// 生产路径：逐号错峰后再取数（语义与 [`refresh_pool`] 完全一致，只多节拍）。
+pub async fn refresh_pool_paced<F: CreditFetcher>(
+    pool: &std::sync::Arc<tokio::sync::RwLock<Pool>>,
+    fetcher: &F,
+    now_ms: i64,
+) -> usize {
+    refresh_pool_impl(pool, fetcher, now_ms, true).await
 }
 
 /// 刷新入口（按池句柄）：**三段式**，取数期间不持锁。
@@ -139,6 +189,15 @@ pub async fn refresh_pool<F: CreditFetcher>(
     fetcher: &F,
     now_ms: i64,
 ) -> usize {
+    refresh_pool_impl(pool, fetcher, now_ms, false).await
+}
+
+async fn refresh_pool_impl<F: CreditFetcher>(
+    pool: &std::sync::Arc<tokio::sync::RwLock<Pool>>,
+    fetcher: &F,
+    now_ms: i64,
+    paced: bool,
+) -> usize {
     // ① 读锁：只算出目标清单，随即释放（不跨 await）。
     let targets = {
         let guard = pool.read().await;
@@ -147,10 +206,21 @@ pub async fn refresh_pool<F: CreditFetcher>(
     if targets.is_empty() {
         return 0;
     }
+    let delays = if paced {
+        let uids: Vec<String> = targets.iter().map(|(uid, _)| uid.clone()).collect();
+        stagger_delays(&uids)
+    } else {
+        Vec::new()
+    };
 
-    // ② **不持锁**：逐个取数（网络）。
+    // ② **不持锁**：逐个取数（网络）。paced 时每个账号先睡自己的错峰时隙。
     let mut refreshed = 0usize;
-    for (uid, region) in targets {
+    for (index, (uid, region)) in targets.into_iter().enumerate() {
+        if let Some(delay) = delays.get(index).copied() {
+            if delay > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+            }
+        }
         let result = fetcher.fetch(region, &uid).await;
         // 未知（失败/回退）→ 绝不写 0，也绝不标记已刷新（下一轮重试）。
         let Some((credits, expiring, soonest_expire_at_ms)) = parse_credits(&result) else {
@@ -711,5 +781,24 @@ mod tests {
             direct,
             "两条路径必须产出完全相同的池状态"
         );
+    }
+
+    /// 错峰：多号时延时各自落在不同时隙（相邻至少 2/3 slot），且按 uid 稳定。
+    #[test]
+    fn stagger_delays_spreads_targets_and_is_deterministic() {
+        let uids: Vec<String> = ["u1", "u2", "u3"].iter().map(|s| s.to_string()).collect();
+        let first = stagger_delays(&uids);
+        assert_eq!(first, stagger_delays(&uids), "同一批目标必须得到同一组延时");
+        assert!(first.iter().all(|delay| *delay <= STAGGER_WINDOW_MS));
+        let slot = STAGGER_WINDOW_MS / uids.len() as u64;
+        for pair in first.windows(2) {
+            assert!(
+                pair[1] > pair[0] && pair[1] - pair[0] >= slot * 2 / 3,
+                "相邻目标必须拉开时隙，实际：{first:?}"
+            );
+        }
+        // 单号 / 空列表不人为加延迟。
+        assert_eq!(stagger_delays(&["only".to_string()]), vec![0]);
+        assert!(stagger_delays(&[]).is_empty());
     }
 }

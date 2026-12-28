@@ -27,8 +27,22 @@ function emptySlice(): RegionSlice {
   };
 }
 
-/** In-flight credit fetches per region, shared so a remount does not start a second round. */
-const creditInflight: Record<Region, Set<string>> = { cn: new Set(), global: new Set() };
+/** In-flight credit fetches per region: id → 在飞 Promise（并发去重 + 可等待）。 */
+const creditInflight: Record<Region, Map<string, Promise<void>>> = { cn: new Map(), global: new Map() };
+
+/** 多账号批量取积分的起步错峰：每个账号间隔 1200ms（上限 4.5s），避免同秒把多号打向同一出口 IP。 */
+const CREDIT_STAGGER_STEP_MS = 1200;
+const CREDIT_STAGGER_MAX_MS = 4500;
+
+/** 批次内第 index 个账号的起步延时（导出供单测钉住错峰语义）。 */
+export function creditStaggerDelayMs(index: number): number {
+  if (!Number.isFinite(index) || index <= 0) return 0;
+  return Math.min(index * CREDIT_STAGGER_STEP_MS, CREDIT_STAGGER_MAX_MS);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
 const statusInflight: Partial<Record<Region, Promise<AppStatus>>> = {};
 
 const AUTO_IMPORT_SUPPRESSED_PREFIX = "buddy-switch.auto-import-suppressed.";
@@ -288,12 +302,19 @@ async function loadCredits(accountIds: string[], force: boolean, silent: boolean
 
   const state = useAccountsStore.getState();
   const slice = selectRegionSlice(state, region);
+  const inflight = creditInflight[region];
+  // ★ 去重键是「在飞 Promise」而不是 Set<id>：同一账号已在飞时不再发起第二次上游请求
+  //   （force 也一样 —— 旧实现 force 绕过 inflight，多个组件同时刷新会并发打 3 次；
+  //   日志里「同一账号 0.5s 内 3 次积分成功」就是这么来的）。已在飞的直接等它收敛。
+  const already = ids.filter((id) => inflight.has(id));
   const toFetch = force
-    ? ids
-    : ids.filter((id) => slice.creditMap[id] === undefined && !creditInflight[region].has(id));
-  if (toFetch.length === 0) return;
+    ? ids.filter((id) => !inflight.has(id))
+    : ids.filter((id) => slice.creditMap[id] === undefined && !inflight.has(id));
+  if (toFetch.length === 0) {
+    await Promise.all(already.map((id) => inflight.get(id)));
+    return;
+  }
 
-  for (const id of toFetch) creditInflight[region].add(id);
   if (!silent) {
     useAccountsStore.setState((s) => {
       const cur = selectRegionSlice(s, region);
@@ -306,30 +327,41 @@ async function loadCredits(accountIds: string[], force: boolean, silent: boolean
     });
   }
 
-  await Promise.all(
-    toFetch.map(async (id) => {
-      let result = await fetchCreditExpiry(id, region);
-      creditInflight[region].delete(id);
-      const write = (r: CreditExpiry) =>
-        useAccountsStore.setState((s) => {
-          const cur = selectRegionSlice(s, region);
-          return regionPatch(s, region, {
-            creditMap: { ...cur.creditMap, [id]: r },
-            creditLoadingMap: silent ? cur.creditLoadingMap : { ...cur.creditLoadingMap, [id]: false },
-          });
-        });
-      write(result);
+  const write = (id: string, r: CreditExpiry) =>
+    useAccountsStore.setState((s) => {
+      const cur = selectRegionSlice(s, region);
+      return regionPatch(s, region, {
+        creditMap: { ...cur.creditMap, [id]: r },
+        creditLoadingMap: silent ? cur.creditLoadingMap : { ...cur.creditLoadingMap, [id]: false },
+      });
+    });
+
+  const started = toFetch.map((id, index) => {
+    let task: Promise<void>;
+    task = (async () => {
+      // 起步错峰：批量取积分不再同一毫秒全部发出（同秒同 IP 多号是最显眼的聚合特征）。
+      const delay = creditStaggerDelayMs(index);
+      if (delay > 0) await sleepMs(delay);
+      const result = await fetchCreditExpiry(id, region);
+      write(id, result);
       // 启动瞬间桌面守卫可能仍在用 Electron 探针解锁信封凭据：首轮会拿到
       // encrypted_credential。延迟重试一次，解锁完成后卡片自动恢复为明文数据。
       if (!result.ok && result.reason === ENCRYPTED_CREDENTIAL_REASON) {
         setTimeout(() => {
           void fetchCreditExpiry(id, region).then((retry) => {
-            if (retry.ok) write(retry);
+            if (retry.ok) write(id, retry);
           }).catch(() => {});
         }, 2500);
       }
-    }),
-  );
+    })().finally(() => {
+      // 只清掉自己，避免把后来者误删。
+      if (inflight.get(id) === task) inflight.delete(id);
+    });
+    inflight.set(id, task);
+    return task;
+  });
+
+  await Promise.all([...started, ...already.map((id) => inflight.get(id) ?? Promise.resolve())]);
 
   useAccountsStore.setState((s) => {
     const cur = selectRegionSlice(s, region);
