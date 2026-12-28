@@ -41,6 +41,8 @@ pub mod config;
 pub mod connector;
 // Q1 · 诊断包导出（只读、复用备份的凭据剥离键集；不含会话正文与路径）。
 pub mod desktop_guard;
+/// `X-Device-Token`（Turing Shield SDK）：复用本机 WorkBuddy 的 native SDK 取设备风控令牌。
+pub mod device_token;
 pub mod diagnostics;
 // E1 · 代理 KPI 台账的只读视图（core 只读 gateway 写的台账，不引入反向依赖）。
 pub mod credit_usage;
@@ -100,6 +102,8 @@ pub mod runtime_log;
 pub mod schedule;
 pub mod scheduler;
 pub mod session;
+/// `sessions/report` + `sessions/heartbeat` 会话保活（CN，issue #361）。
+pub mod session_presence;
 pub mod session_backup;
 pub mod session_bundle;
 pub mod session_groups;

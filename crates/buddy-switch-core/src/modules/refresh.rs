@@ -19,6 +19,8 @@ use crate::modules::config::{
     store_dir, RunFlagGuard, WORKBUDDY_API_PREFIX,
 };
 use crate::modules::credential_health;
+use crate::modules::device_token;
+use crate::modules::identity;
 use crate::modules::region::{region_spec, Region};
 
 // 保活运行标志按 region 独立：CN / Global 都会真正执行保活，若共用一个全局标志，
@@ -788,6 +790,70 @@ fn persist_refresh_result(region: Region, account: &mut Value, expected: &Value,
     }
 }
 
+/// 刷新端点的 API 基址：CN 走 `www.workbuddy.cn`（官方桌面端实测），Global 沿用 billing。
+pub(crate) fn refresh_api_base(region: Region) -> &'static str {
+    if region == Region::Cn {
+        crate::modules::region::CN_WORKBUDDY_API_BASE
+    } else {
+        region_spec(region).billing_base
+    }
+}
+
+/// 构造刷新请求头（刷新链路唯一实现）。
+///
+/// CN 对齐官方 5.13.2 实测形态：三段式 chat UA、`X-Auth-Refresh-Source: plugin`、
+/// `X-Product: SaaS`、`X-Domain: www.workbuddy.cn`，有设备令牌时附带 `X-Device-Token`。
+/// Global 保持既有 `build_auth_headers` 形态。
+pub(crate) fn build_refresh_headers(
+    region: Region,
+    account: &Value,
+    refresh_token: &str,
+    device_token: Option<&str>,
+) -> std::collections::HashMap<String, String> {
+    if region != Region::Cn {
+        let mut headers = build_auth_headers(account);
+        headers.insert("X-Refresh-Token".to_string(), refresh_token.to_string());
+        return headers;
+    }
+    let mut headers = std::collections::HashMap::new();
+    headers.insert(
+        "Accept".to_string(),
+        "application/json, text/plain, */*".to_string(),
+    );
+    headers.insert("Content-Type".to_string(), "application/json".to_string());
+    headers.insert(
+        "Authorization".to_string(),
+        format!(
+            "Bearer {}",
+            crate::modules::account::get_str(account, "access_token").unwrap_or_default()
+        ),
+    );
+    let identity = identity::resolve_chat_identity(Region::Cn);
+    if let Ok(user_agent) = identity::chat_user_agent(
+        Region::Cn,
+        &identity.client_version,
+        identity.cli_version.as_deref(),
+    ) {
+        headers.insert("User-Agent".to_string(), user_agent);
+    }
+    headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
+    headers.insert("X-Product".to_string(), "SaaS".to_string());
+    headers.insert("X-Auth-Refresh-Source".to_string(), "plugin".to_string());
+    headers.insert("X-Refresh-Token".to_string(), refresh_token.to_string());
+    if let Some(uid) = crate::modules::account::get_str(account, "uid") {
+        headers.insert("X-User-Id".to_string(), uid);
+    }
+    if let Some(enterprise) = crate::modules::account::get_str(account, "enterpriseId")
+        .or_else(|| crate::modules::account::get_str(account, "enterprise_id"))
+    {
+        headers.insert("X-Enterprise-Id".to_string(), enterprise);
+    }
+    if let Some(token) = device_token.map(str::trim).filter(|token| !token.is_empty()) {
+        headers.insert("X-Device-Token".to_string(), token.to_string());
+    }
+    headers
+}
+
 /// 刷新单账号 token（POST `{billing_base}/v2/plugin/auth/token/refresh`），成功则落盘并返回新账号。
 ///
 /// 刷新失败按「暂时性 / 凭据被拒」分流（见 [`apply_refresh_failure`]）：只有后者
@@ -958,18 +1024,20 @@ pub async fn refresh_account_token_for(
         }
     };
 
-    let mut headers = build_auth_headers(&account);
-    headers.insert("X-Refresh-Token".to_string(), rt.clone());
-    // ⚠️ 本路径**不发** `X-Auth-Refresh-Source`，而 `upstream::refresh_token`
-    // （server 侧同款实现）发 `workbuddy` —— 两处形态不一致，必有一端不像官方客户端。
-    // 该头的取值本身也未定案（详见 `upstream::refresh_token` 里的长注释：
-    // 本仓取值无出处，外部实测记录称官方客户端发 `plugin`）。
-    //
-    // 这里**刻意不动**：给一条正在正常工作的刷新请求加头，是收益未证的 wire 变更。
-    // 要动就两端一起动，且先抓包。两处实现按仓库约定互指，见 `upstream::refresh_token`。
+    let device_token_value = if region == Region::Cn {
+        device_token::peek()
+    } else {
+        None
+    };
+    let headers = build_refresh_headers(
+        region,
+        &account,
+        &rt,
+        device_token_value.as_deref(),
+    );
     let url = format!(
         "{}{WORKBUDDY_API_PREFIX}/auth/token/refresh",
-        region_spec(region).billing_base
+        refresh_api_base(region)
     );
     let resp = http_request(&url, "POST", Some(json!({})), Some(&headers)).await;
     let code = resp.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
@@ -1375,6 +1443,19 @@ pub async fn run_keepalive_cycle_for_filtered(
                 "error": acc.get("needs_relogin_reason").cloned().unwrap_or(Value::Null),
             }));
             continue;
+        }
+        // ★ issue #361：会话保活（heartbeat）新鲜的账号不再无条件刷新 refresh token。
+        //   心跳本身就在维持会话，再高频轮换 refresh_token 反而会与本机客户端互相踩成 12153。
+        if region == Region::Cn {
+            if let Some(uid) = acc.get("uid").and_then(Value::as_str) {
+                if crate::modules::session_presence::heartbeat_fresh_for(
+                    uid,
+                    now,
+                    crate::modules::session_presence::FRESH_HEARTBEAT_WINDOW_MS,
+                ) {
+                    continue;
+                }
+            }
         }
         let exp = acc.get("expiresAt").and_then(|v| v.as_i64());
         let stale = keep_days <= 0

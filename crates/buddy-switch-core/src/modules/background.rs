@@ -95,6 +95,12 @@ pub const GATEWAY_USAGE_RECORD_INTERVAL: Duration = Duration::from_secs(2 * 60);
 /// 「client 数字不动」）。服务端常驻进程**从不打开账号页**，在它上面这条尤其致命。
 pub const CLIENT_USAGE_RECORD_INTERVAL: Duration = Duration::from_secs(2 * 60);
 
+/// 会话保活（report / heartbeat）的**检查**周期。
+///
+/// 服务端在心跳响应里用 `next_heartbeat_seconds` 给出下一次到点时间（典型 30s），
+/// 本循环只是「多久看一眼是否到点」，取 30 秒与典型值同拍。
+pub const SESSION_PRESENCE_INTERVAL: Duration = Duration::from_secs(30);
+
 /// 后台任务的**种类**（L2）—— 与产品线（[`TaskSpec::product`]）**正交**。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskKind {
@@ -182,6 +188,12 @@ pub enum TaskKind {
     /// `force = false`：走 `token_daily::CLIENT_SCAN_TTL_MS` 闸门。本循环周期与闸门同值，
     /// 闸门挡掉的只是「刚被账号页扫过」的重复轮次，不挡新鲜度。
     ClientUsageRecord,
+    /// 会话保活：向官方 CN 会话接口上报设备（`sessions/report`）并周期心跳
+    /// （`sessions/heartbeat`），让账号在服务端呈现「在线的官方桌面客户端」形态。
+    ///
+    /// 不登记的后果：两宿主都不会启动 `session_presence::run_once`，上报/心跳在
+    /// 生产上永不发生（登记即执行的同一类事故）。
+    SessionPresence,
     /// 八类积分定时任务之一（按 `schedule_config` 的小时表，各自独立排程）。
     Scheduled(ScheduleTask),
 }
@@ -204,6 +216,7 @@ impl TaskKind {
             TaskKind::GatewayCatalogProbe => "gateway_catalog_probe".to_string(),
             TaskKind::GatewayUsageRecord => "gateway_usage_record".to_string(),
             TaskKind::ClientUsageRecord => "client_usage_record".to_string(),
+            TaskKind::SessionPresence => "session_presence".to_string(),
             TaskKind::Scheduled(task) => format!("scheduled:{}", task.as_str()),
         }
     }
@@ -304,6 +317,15 @@ pub const TASKS: &[TaskSpec] = &[
         product: Product::Workbuddy,
         kind: TaskKind::ClientUsageRecord,
         interval: CLIENT_USAGE_RECORD_INTERVAL,
+    },
+    // ★ 会话保活（report / heartbeat，2026-12-28 新增）。
+    //
+    // 不登记 ⇒ 两宿主都不会启动 `session_presence::run_once` ⇒ 官方会话接口看到的
+    // 账号永远是「没有活跃会话」，与「官方桌面客户端在线」的形态相差更远。
+    TaskSpec {
+        product: Product::Workbuddy,
+        kind: TaskKind::SessionPresence,
+        interval: SESSION_PRESENCE_INTERVAL,
     },
     // ★ 网关逐日账本（Trae / Qoder，2026-10-28 新增）。
     //
@@ -432,6 +454,7 @@ mod tests {
             TaskKind::GatewayCatalogProbe => "TaskKind::GatewayCatalogProbe =>",
             TaskKind::GatewayUsageRecord => "TaskKind::GatewayUsageRecord =>",
             TaskKind::ClientUsageRecord => "TaskKind::ClientUsageRecord =>",
+            TaskKind::SessionPresence => "TaskKind::SessionPresence =>",
             TaskKind::Scheduled(_) => "TaskKind::Scheduled(",
         }
     }
@@ -726,6 +749,7 @@ mod tests {
             TaskKind::GatewayCatalogProbe,
             TaskKind::GatewayUsageRecord,
             TaskKind::ClientUsageRecord,
+            TaskKind::SessionPresence,
             TaskKind::Scheduled(ScheduleTask::Checkin),
         ] {
             assert!(!spawn_arm_marker(kind).is_empty(), "{kind:?}");

@@ -10,6 +10,7 @@ use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use crate::modules::config::{atomic_write, now_ms};
+use crate::modules::device_token;
 use crate::modules::identity;
 use crate::modules::product::{scope_of_wb_region, Scope};
 use crate::modules::region::{
@@ -1460,39 +1461,10 @@ pub fn build_auth_headers(account: &Value) -> HashMap<String, String> {
 /// - `Accept` 声明 `text/event-stream`（chat 端点恒为 SSE）；
 /// - 附带 `X-Agent-Purpose: conversation` 归属头。
 pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, String> {
-    let mut headers = HashMap::new();
     if region == Region::Cn {
-        // CN chat 出站头采用客户端集合：去掉 web 侧归属头与企业/部门缺省头，
-        // 补充客户端的运行时与 IDE 标识，X-Domain 固定为 www.workbuddy.cn。
-        headers.insert(
-            "Accept".to_string(),
-            "application/json, text/event-stream".to_string(),
-        );
-        headers.insert("Content-Type".to_string(), "application/json".to_string());
-        headers.insert(
-            "Authorization".to_string(),
-            format!(
-                "Bearer {}",
-                get_str(account, "access_token").unwrap_or_default()
-            ),
-        );
-        headers.insert("X-Agent-Core".to_string(), "agent-cli".to_string());
-        headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
-        headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
-        headers.insert("X-Agent-Runtime".to_string(), "local-agent".to_string());
-        headers.insert("X-Agent-Type".to_string(), "main".to_string());
-        headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
-        headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
-        // 每号稳定指纹：版本与 UA 共用 identity::cn_account_chat_identity，绝不各算一份。
-        let identity = identity::cn_account_chat_identity(account);
-        headers.insert("X-IDE-Version".to_string(), identity.client_version.clone());
-        headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
-        headers.insert("X-Product".to_string(), "SaaS".to_string());
-        if let Some(uid) = get_str(account, "uid") {
-            headers.insert("X-User-Id".to_string(), uid);
-        }
-        return headers;
+        return build_cn_chat_headers(account, device_token::peek().as_deref());
     }
+    let mut headers = HashMap::new();
     let origin = region_spec(region).billing_base;
     let accept_language = match region {
         Region::Global => "en-US",
@@ -1541,6 +1513,46 @@ pub fn build_chat_headers(region: Region, account: &Value) -> HashMap<String, St
         }
     }
     headers.insert("X-Product".to_string(), "SaaS".to_string());
+    headers
+}
+
+/// CN chat 出站头（与 `device_token` 解耦，便于单测注入）。
+///
+/// 版本与 UA 共用 `identity::account_chat_identity`（CN = 本机安装版本），
+/// 有可用设备令牌时附带 `X-Device-Token`；令牌缺失时不写该头（降级不阻断）。
+fn build_cn_chat_headers(account: &Value, device_token: Option<&str>) -> HashMap<String, String> {
+    // CN chat 出站头采用客户端集合：去掉 web 侧归属头与企业/部门缺省头，
+    // 补充客户端的运行时与 IDE 标识，X-Domain 固定为 www.workbuddy.cn。
+    let mut headers = HashMap::new();
+    headers.insert(
+        "Accept".to_string(),
+        "application/json, text/event-stream".to_string(),
+    );
+    headers.insert("Content-Type".to_string(), "application/json".to_string());
+    headers.insert(
+        "Authorization".to_string(),
+        format!(
+            "Bearer {}",
+            get_str(account, "access_token").unwrap_or_default()
+        ),
+    );
+    headers.insert("X-Agent-Core".to_string(), "agent-cli".to_string());
+    headers.insert("X-Agent-Intent".to_string(), "craft".to_string());
+    headers.insert("X-Agent-Purpose".to_string(), "conversation".to_string());
+    headers.insert("X-Agent-Runtime".to_string(), "local-agent".to_string());
+    headers.insert("X-Agent-Type".to_string(), "main".to_string());
+    headers.insert("X-IDE-Name".to_string(), "WorkBuddy".to_string());
+    headers.insert("X-IDE-Type".to_string(), "WorkBuddy".to_string());
+    let identity = identity::account_chat_identity(Region::Cn, account);
+    headers.insert("X-IDE-Version".to_string(), identity.client_version.clone());
+    headers.insert("X-Domain".to_string(), "www.workbuddy.cn".to_string());
+    headers.insert("X-Product".to_string(), "SaaS".to_string());
+    if let Some(token) = device_token.map(str::trim).filter(|token| !token.is_empty()) {
+        headers.insert("X-Device-Token".to_string(), token.to_string());
+    }
+    if let Some(uid) = get_str(account, "uid") {
+        headers.insert("X-User-Id".to_string(), uid);
+    }
     headers
 }
 
@@ -1860,7 +1872,7 @@ mod tests {
             "domain": "www.codebuddy.cn",
             "enterpriseId": "ent-1",
         });
-        let headers = build_chat_headers(Region::Cn, &acc);
+        let headers = build_cn_chat_headers(&acc, None);
         let mut keys: Vec<&str> = headers.keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(
@@ -1929,21 +1941,38 @@ mod tests {
             headers.get("X-IDE-Type").map(String::as_str),
             Some("WorkBuddy")
         );
-        // 每号稳定指纹：uid=u1 的 FNV-1a 落点为 5.12.5（与 identity 同源，不钉死旧常量）。
+        // 版本与 UA 共用 identity（CN = 本机安装版本 / 兜底 5.13.2），不各算一份。
+        let expected_version = identity::account_chat_identity(Region::Cn, &acc).client_version;
         assert_eq!(
             headers.get("X-IDE-Version").map(String::as_str),
-            Some("5.12.5")
+            Some(expected_version.as_str())
         );
+        // 无设备令牌时不写该头（降级不阻断）。
+        assert!(!headers.contains_key("X-Device-Token"));
         // 安全红线：chat 头绝不携带 refresh token。
         assert!(!headers.contains_key("X-Refresh-Token"));
         assert!(!headers.values().any(|v| v == "SECRET_REFRESH"));
+    }
+
+    /// 有设备令牌时 CN chat 头附带 `X-Device-Token`，令牌原样写入、不泄漏其它头。
+    #[test]
+    fn build_cn_chat_headers_injects_device_token_when_present() {
+        let acc = json!({"access_token": "AT", "uid": "u1"});
+        let headers = build_cn_chat_headers(&acc, Some(" v3:test-token-123456 "));
+        assert_eq!(
+            headers.get("X-Device-Token").map(String::as_str),
+            Some("v3:test-token-123456")
+        );
+        // 空串等同缺失。
+        let blank = build_cn_chat_headers(&acc, Some("   "));
+        assert!(!blank.contains_key("X-Device-Token"));
     }
 
     /// CN 缺 `uid` / `domain` / 企业字段时：不发任何 `X-No-*` / 企业 / 部门缺省头，也不写空 `X-User-Id`。
     #[test]
     fn build_chat_headers_cn_omits_missing_identity_without_no_flags() {
         let acc = json!({"access_token": "AT"});
-        let headers = build_chat_headers(Region::Cn, &acc);
+        let headers = build_cn_chat_headers(&acc, None);
         for removed in [
             "X-No-User-Id",
             "X-No-Enterprise-Id",

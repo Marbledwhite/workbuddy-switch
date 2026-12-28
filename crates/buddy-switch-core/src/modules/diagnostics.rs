@@ -41,6 +41,14 @@ pub fn export_diagnostic() -> Result<String, String> {
         "app": app_info(),
         "dataSources": data_sources(),
         "gateway": gateway_summary(),
+        // 设备令牌（X-Device-Token）**静态**诊断：只放常量，不放运行态（保证本导出
+        // 除时间戳外幂等）。实时态（是否可用 / 长度 / 错误）见网关 `GET /health` 的
+        // `deviceToken` 段。
+        "deviceToken": {
+            "enabled": true,
+            "refreshIntervalMs": crate::modules::device_token::REFRESH_INTERVAL_MS,
+            "sdkDirEnv": crate::modules::device_token::SDK_DIR_ENV,
+        },
     });
 
     let text = serde_json::to_string_pretty(&bundle)

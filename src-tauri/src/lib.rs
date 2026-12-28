@@ -90,6 +90,10 @@ const GATEWAY_USAGE_RECORD_INTERVAL_MS: u64 = 2 * 60 * 1000;
 /// + TTL 闸门三重代价控制（稳态 ≈ 0.7 s）。
 const CLIENT_USAGE_RECORD_INTERVAL_MS: u64 = 2 * 60 * 1000;
 
+/// 会话保活（report / heartbeat）的检查周期（毫秒）—— 与 core
+/// [`buddy_switch_core::modules::background::SESSION_PRESENCE_INTERVAL`] 同值。
+const SESSION_PRESENCE_INTERVAL_MS: u64 = 30 * 1000;
+
 pub(crate) fn is_screenshot_demo() -> bool {
     std::env::var(SCREENSHOT_DEMO_ENV).as_deref() == Ok("1")
 }
@@ -104,6 +108,9 @@ pub(crate) fn is_screenshot_demo() -> bool {
 /// 改造后「有哪些后台任务」是**数据**（core [`TASKS`]，两宿主共用），本函数只负责
 /// **按表启动**；「怎么启动」按宿主运行时决定（Tauri 用 `tauri::async_runtime::spawn`）。
 fn spawn_background_loops() {
+    // 设备令牌（X-Device-Token）：启动即探测本机 WorkBuddy 的 turing-sdk 并后台取令牌。
+    // 幂等；放在这里保证「任何宿主的后台启动都会拉起它」，不依赖某个业务循环先跑到。
+    modules::device_token::ensure_started();
     for spec in TASKS {
         spawn_background_task(*spec);
     }
@@ -313,6 +320,17 @@ fn spawn_background_task(spec: TaskSpec) {
                     }
                     tokio::time::sleep(Duration::from_millis(CLIENT_USAGE_RECORD_INTERVAL_MS))
                         .await;
+                }
+            });
+        }
+        // ★ 会话保活（issue #361）：按官方形态向 CN 会话接口上报设备并周期心跳。
+        // 上报 / 心跳的「是否到点」由 core 的 `session_presence` 自行判定并落盘，
+        // 本循环只负责每 30 秒看一次。
+        TaskKind::SessionPresence => {
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let _ = modules::session_presence::run_once().await;
+                    tokio::time::sleep(Duration::from_millis(SESSION_PRESENCE_INTERVAL_MS)).await;
                 }
             });
         }
@@ -1071,6 +1089,10 @@ mod tests {
             has_task(Product::Workbuddy, TaskKind::ClientUsageRecord),
             "注册表缺少客户端用量今日快照 —— 缺了它 record_client_today 只剩账号页一个\
              调用点，账号卡片「今日 Token」的 client 列长时间不刷新"
+        );
+        assert!(
+            has_task(Product::Workbuddy, TaskKind::SessionPresence),
+            "注册表缺少会话保活（report / heartbeat）—— 缺了它官方会话接口永远看不到活跃会话"
         );
     }
 

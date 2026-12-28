@@ -162,6 +162,10 @@ const GATEWAY_USAGE_RECORD_INTERVAL_MS: u64 = 2 * 60 * 1000;
 /// + TTL 闸门三重代价控制（稳态 ≈ 0.7 s）。
 const CLIENT_USAGE_RECORD_INTERVAL_MS: u64 = 2 * 60 * 1000;
 
+/// 会话保活（report / heartbeat）的检查周期（毫秒）—— 与 core
+/// [`buddy_switch_core::modules::background::SESSION_PRESENCE_INTERVAL`] 同值。
+const SESSION_PRESENCE_INTERVAL_MS: u64 = 30 * 1000;
+
 /// 启动全部后台任务（以 core 的 [`TASKS`] 为**唯一事实来源**）。
 ///
 /// ⚠️ **登记即执行**——不要在本函数之外直接 `tokio::spawn` 后台循环；新增「写状态 /
@@ -170,6 +174,8 @@ const CLIENT_USAGE_RECORD_INTERVAL_MS: u64 = 2 * 60 * 1000;
 /// 「有哪些后台任务」是**数据**（core [`TASKS`]，两宿主共用），本函数只负责**按表启动**；
 /// 「怎么启动」按宿主运行时决定（server 用 `tokio::spawn`）。
 fn spawn_background_loops() {
+    // 设备令牌（X-Device-Token）：启动即探测本机 WorkBuddy 的 turing-sdk 并后台取令牌。
+    buddy_switch_core::modules::device_token::ensure_started();
     for spec in TASKS {
         spawn_background_task(*spec);
     }
@@ -392,6 +398,19 @@ fn spawn_background_task(spec: TaskSpec) {
                     }
                     tokio::time::sleep(std::time::Duration::from_millis(
                         CLIENT_USAGE_RECORD_INTERVAL_MS,
+                    ))
+                    .await;
+                }
+            });
+        }
+        // ★ 会话保活（issue #361）：按官方形态向 CN 会话接口上报设备并周期心跳。
+        // 与桌面端同语义；常驻进程更需要它（只要它在跑，账号就保持「有活跃会话」）。
+        TaskKind::SessionPresence => {
+            tokio::spawn(async move {
+                loop {
+                    let _ = buddy_switch_core::modules::session_presence::run_once().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(
+                        SESSION_PRESENCE_INTERVAL_MS,
                     ))
                     .await;
                 }
@@ -905,6 +924,16 @@ mod tests {
             "后台任务表必须登记 (Workbuddy, ClientUsageRecord)（客户端用量今日快照）；缺了它 \
              record_client_today 只剩账号页一个调用点，卡片 client 列长时间不刷新。\
              当前表：{TASKS:?}"
+        );
+    }
+
+    /// 护栏：**会话保活**任务必须登记在 core 后台任务表里（issue #361）。
+    #[test]
+    fn background_task_registry_includes_session_presence() {
+        assert!(
+            has_task(Product::Workbuddy, TaskKind::SessionPresence),
+            "后台任务表必须登记 (Workbuddy, SessionPresence)（会话上报 / 心跳）；缺了它 \
+             官方会话接口永远看不到活跃会话。当前表：{TASKS:?}"
         );
     }
 

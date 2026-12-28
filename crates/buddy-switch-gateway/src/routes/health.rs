@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use serde_json::json;
 
-use buddy_switch_core::modules::{account, auth_file, region::Region};
+use buddy_switch_core::modules::{account, auth_file, device_token, region::Region};
 
 use crate::routes::json_response;
 use crate::state::GatewayState;
@@ -22,6 +22,8 @@ pub async fn handler(State(state): State<GatewayState>) -> Response {
             },
             "version": env!("CARGO_PKG_VERSION"),
             "startedAt": state.started_at,
+            // 设备令牌（X-Device-Token）状态：是否可用 / 长度 / 前缀 / SDK 来源 / 最近错误。
+            "deviceToken": device_token::status(),
         }),
     )
 }
