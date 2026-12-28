@@ -91,6 +91,11 @@ cargo +stable-x86_64-pc-windows-gnu build --release -p buddy-switch-rust
 - 发布公开版：`bash scripts/desktop-guard/publish-release.sh <tag>`。脚本会签名打包、生成
   `latest.json` / `latest-windows-x86_64.json` / `release-notes.json`、推送 `main` 与 tag，并上传 GitHub Release。
   本机日常覆盖构建仍可继续用 `sync-upstream-v2.sh` 或手动替换 exe；公开发布只需在有新版本时跑发布脚本。
+- 自动发布（无需手填 tag）：`bash scripts/desktop-guard/auto-publish.sh`。检测到本地有未推送提交（相对 `origin/main`）时自动完成：
+  与远端同版本则用 `stamp-version` 递增并提交 → 以「上一个 tag → HEAD」的提交摘要生成 `docs/releases/<tag>.md/.json` →
+  调用 `publish-release.sh` 构建签名、推送并上传。无待发布提交 / 工作区不干净 / 本地落后远端 / 网络失败时直接跳过（幂等）。
+  tag 规则 `v<version>-owner-guard`；支持 `--dry-run`、`--skip-build`、`--no-push`；日志写入 `~/.buddy-switch/auto-publish.log`。
+  配合 WorkBuddy 定时任务（每小时执行一次该脚本）即可实现「提交即发布」。
 - 本地 `taskkill` 后替换 `%LOCALAPPDATA%\BuddySwitch\buddy-switch-rust.exe` 的流程不受影响；安装包安装位置同为
   `%LOCALAPPDATA%\BuddySwitch\`，并附带 `WebView2Loader.dll`、`libcrypto-4-x64.dll`、`libssl-3-x64.dll`。
 - 版本号仍跟随上游基线（`package.json` / `src-tauri/Cargo.toml` / `tauri.conf.json` 三处一致）。同一上游基线
