@@ -494,6 +494,9 @@ export const zh = {
   "shared.gateway.pool.unexcludeDone": "已取消排除",
   "shared.gateway.pool.excludeFail": "排除失败",
   "shared.gateway.pool.excludeHint": "「排除」= 网关不再用这个账号（自动选号、兜底、粘性、指定全都跳过），但它**不是禁用** —— 账号本身仍可在客户端正常使用。适合「把额度留给客户端自己用」这类场景。",
+  "shared.gateway.pool.desktopReservedBadge": "桌面保留",
+  "shared.gateway.pool.desktopReservedHint":
+    "该账号是 WorkBuddy 桌面当前账号。即使桌面客户端暂时没运行，网关也默认保留它、不参与路由，避免之后打开桌面时两边共用同一登录态。要把它放回号池，请先切换桌面当前账号。",
   "shared.gateway.pool.reviveHint": "已禁用的账号不会自动解除——点「恢复」会立即解除禁用与冷却，让它重新参与选号；若它仍然不可用，会再次被禁用。",
 
   // ---- 剪贴板（clipboard.ts） ----

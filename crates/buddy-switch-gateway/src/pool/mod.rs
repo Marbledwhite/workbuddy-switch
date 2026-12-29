@@ -24,6 +24,8 @@ use std::sync::{Arc, OnceLock};
 // ★ issue #108 §P0-B：会话失效标记**从 core 复用，不在这里另写一份** ——
 // Trae 侧此前各自没有这份表，于是「真正的会话作废」与「access token 过期」
 // 只能共用同一个判据（裸 401）。两侧同源是「改一处、两边生效」的前提。
+use buddy_switch_core::modules::desktop_guard;
+use buddy_switch_core::modules::region::Region;
 use buddy_switch_core::modules::upstream::SESSION_DEAD_MARKERS;
 use chrono::{NaiveDate, TimeZone};
 use regex::Regex;
@@ -2174,6 +2176,10 @@ impl Pool {
     /// （冷却原因与禁用原因共用它，见 [`PoolEntry::disable`] 的注释）。本函数**没有**
     /// `disabled_reason` 这个独立出口（`snapshot` 才有），只判 `cooling` 会把禁用原因一起藏掉。
     pub fn status_list(&self, now_ms: i64) -> Vec<Value> {
+        // 管理面「桌面保留」标记：桌面当前账号即使客户端离线也保留，不参与网关路由。
+        // 每次管理面读状态只读两次（CN / Global），不按账号重复读盘。
+        let desktop_reserved_cn = desktop_guard::desktop_owned_uids_live(Region::Cn);
+        let desktop_reserved_global = desktop_guard::desktop_owned_uids_live(Region::Global);
         self.entries
             .values()
             // ★ 账号库里已没有的条目**不出现在卡里**（2026-11-02）：卡片描述的是「现在的
@@ -2189,6 +2195,11 @@ impl Pool {
                     "excluded"
                 } else {
                     status
+                };
+                let desktop_reserved = match entry.realm {
+                    Some(RealmTag::Cn) => desktop_reserved_cn.contains(&entry.uid),
+                    Some(RealmTag::Global) => desktop_reserved_global.contains(&entry.uid),
+                    None => false,
                 };
                 let cooling = status == "cooling";
                 // 凭据失效也要把具体原因（如 12153 revoked）显示出来：它和「冷却」
@@ -2295,6 +2306,9 @@ impl Pool {
                     "excludedNote": exclusion
                         .map(|item| item.note.clone())
                         .filter(|note| !note.is_empty()),
+                    // ★ 桌面当前账号（含客户端离线）：默认被排除出网关路由。前端据此
+                    //   显示「桌面保留」，并且不再给「取消排除」按钮（该按钮对它无效）。
+                    "desktopReserved": desktop_reserved,
                     // 模型 → 解冻时刻（ms）。空表 = 该账号此刻没有模型级冷却。
                     // ⚠️ 形状**保持不变**（`{模型: ms}`）：限流探测矩阵的被动底色在用。
                     "modelCoolings": model_coolings,
@@ -3902,6 +3916,11 @@ mod tests {
         assert_eq!(object["status"], json!("available"));
         assert_eq!(object["credits"], json!(12.0));
         assert_eq!(object["disabled"], json!(false));
+        assert_eq!(
+            object["desktopReserved"],
+            json!(false),
+            "非桌面号不得被标成桌面保留"
+        );
         // 与 Trae 侧同形 ⇒ 前端共用一张卡：键名必须是 camelCase 那套。
         assert!(object.contains_key("cooldownUntil"));
         assert!(object.contains_key("cooldownReason"));

@@ -204,6 +204,9 @@ export function normalizeGatewayPoolAccounts(raw: unknown): GatewayPoolAccount[]
           typeof record.excludedNote === "string" && record.excludedNote
             ? record.excludedNote
             : null,
+        // 桌面当前账号默认保留：必须显式归一化，池行靠它区分「用户排除」与
+        // 「桌面保留」（后者不提供取消排除，避免用户点了没反应）。
+        desktopReserved: record.desktopReserved === true,
         riskPaused: record.riskPaused === true,
         riskPausedReason:
           typeof record.riskPausedReason === "string" && record.riskPausedReason

@@ -2510,6 +2510,12 @@ export interface GatewayPoolAccount {
   excluded?: boolean;
   /** 排除备注（为什么排除）。 */
   excludedNote?: string | null;
+  /**
+   * WorkBuddy 桌面当前账号（客户端离线也算）默认保留：网关不使用它，避免之后
+   * 打开桌面时两边共用同一登录态。它不是用户手动排除，号池里不给「取消排除」入口；
+   * 要释放它，需先在 WorkBuddy / BuddySwitch 里切换桌面当前账号。
+   */
+  desktopReserved?: boolean;
   /** 被风控持久化暂停（issue #312）：路由会跳过该账号，需要人工解除暂停。 */
   riskPaused?: boolean;
   /** 风控暂停原因。 */

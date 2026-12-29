@@ -5,8 +5,11 @@
 //! token 家族吊销。因此引入「同一账号同一时刻只允许一个刷新者」：
 //!
 //! - `bs`（默认，无记录）：账号归 BuddySwitch，网关 / 签到 / 积分 / 保活正常使用；
-//! - `desktop`：账号归 WorkBuddy 桌面端独占。BS 侧**冻结**：不进网关池、不刷新 token、
-//!   不签到、不查积分；只从桌面端认证文件**只读镜像**最新 token（不调用刷新接口）。
+//! - `desktop`：账号归 WorkBuddy 桌面端。客户端**在线**时 BS 侧**冻结**：不进网关池、
+//!   不刷新 token、不签到、不查积分；只从桌面端认证文件**只读镜像**最新 token（不调用
+//!   刷新接口）。客户端**离线**时 BS 仍可签到 / 积分 / 刷新（刷新后回写桌面认证），
+//!   但**网关池默认保留桌面号**（不参与路由，见 [`merge_into_exclusions`]），避免
+//!   「网关先用了桌面号、随后桌面又打开」的两边共用窗口。
 //! - `quarantine`：中转/隔离态，同样不参与任何刷新与网关使用，待人工处理。
 //!
 //! 三个触发点（详见 `reconcile_region`）：
@@ -761,6 +764,43 @@ pub fn frozen_uids_live(region: Region) -> HashSet<String> {
     uids
 }
 
+/// 某 region 的桌面当前账号 uid 集合（`state=desktop`，**不要求客户端在线**）。
+///
+/// 与 [`frozen_uids_from_state`] 的区别：这里把离线 `desktop` 条目也算进去。客户端关掉
+/// 后认证文件仍在，该账号仍是「桌面号」；网关默认保留它，不把它当普通池号。
+pub fn desktop_owned_uids_from_state(region: Region) -> HashSet<String> {
+    let prefix = format!("{}:", scope_key(region));
+    let state = load_state();
+    state
+        .entries
+        .iter()
+        .filter(|(key, entry)| key.starts_with(&prefix) && entry.state == STATE_DESKTOP)
+        .map(|(key, _)| uid_from_entry_key(key).to_string())
+        .collect()
+}
+
+/// 桌面当前账号 uid 集合（状态文件 + 现场认证文件兜底；不看 online）。
+///
+/// 供管理面标记「桌面保留」用；释放某个号的桌面归属只能靠桌面端切到别的账号
+/// （或登出后对账释放），不能靠网关的「取消排除」绕过。
+pub fn desktop_owned_uids_live(region: Region) -> HashSet<String> {
+    let mut uids = desktop_owned_uids_from_state(region);
+    if let Some(auth) = current_desktop_auth(region) {
+        uids.insert(auth.uid);
+    }
+    uids
+}
+
+/// 网关池默认保留的 uid：冻结 / 隔离的号 + **所有桌面当前账号（含客户端离线）**。
+///
+/// 与 [`frozen_uids_live`] 的区别只在离线桌面号：后者按「谁此刻能占着凭据」判，离线时
+/// 允许 BS 做签到 / 积分 / 刷新；这里按「谁属于桌面」判，离线也不让网关路由它。
+pub fn gateway_reserved_uids_live(region: Region) -> HashSet<String> {
+    let mut uids = frozen_uids_live(region);
+    uids.extend(desktop_owned_uids_live(region));
+    uids
+}
+
 /// 某 uid 是否由桌面端独占 / 被隔离（基于状态；watcher 维护）。
 pub fn is_uid_frozen(region: Region, uid: &str) -> bool {
     if uid.is_empty() {
@@ -1013,13 +1053,20 @@ pub fn repair_envelope_accounts(region: Region) -> usize {
     repaired
 }
 
-/// 把冻结账号合并进网关池的排除表（内存态，不写 gateway_pool_exclusions.json）。
+/// 把冻结账号与**桌面当前账号**合并进网关池的排除表（内存态，不写用户排除文件）。
 ///
+/// 桌面账号默认保留：**即使客户端离线**也不参与网关路由，避免「浏览器/其他 agent 走网关
+/// 先用桌面号、随后 WorkBuddy 又打开」时两边共用同一登录态；释放归属请切换桌面账号。
 /// 排除语义与用户手动排除一致：自动选号 / 粘性 / 指定账号 / 冷却兜底全部跳过。
 pub fn merge_into_exclusions(region: Region, map: &mut BTreeMap<String, String>) {
-    for uid in frozen_uids_live(region) {
-        map.entry(uid)
-            .or_insert_with(|| "desktop-owned (frozen)".to_string());
+    let desktop_owned = desktop_owned_uids_live(region);
+    for uid in gateway_reserved_uids_live(region) {
+        let note = if desktop_owned.contains(&uid) {
+            "desktop current account (reserved)"
+        } else {
+            "desktop-guard (frozen)"
+        };
+        map.entry(uid).or_insert_with(|| note.to_string());
     }
 }
 
@@ -1512,6 +1559,57 @@ mod tests {
         assert_eq!(account_guard_state(Region::Cn, "nobody"), None);
         assert_eq!(account_guard_state(Region::Cn, ""), None);
         assert_eq!(account_guard_state(Region::Global, "frozen"), None);
+
+        drop(guard);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// 网关默认保留桌面号：客户端离线也排除；隔离号仍按旧口径排除但标记不同。
+    ///
+    /// 可证伪：把 `merge_into_exclusions` 改回 `frozen_uids_live` ⇒ 离线桌面号不出现；
+    /// 把 `desktop_owned_uids_from_state` 的 state 过滤去掉 ⇒ 隔离号会被误标成桌面号。
+    #[test]
+    fn gateway_reservation_includes_offline_desktop_owner() {
+        let dir = std::env::temp_dir().join(format!(
+            "bs-desktop-gateway-reserve-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let guard = crate::modules::config::HomeOverrideGuard::set(&dir);
+        let make = |state: &str, online: bool| GuardEntry {
+            state: state.into(),
+            since_ms: 0,
+            reason: "t".into(),
+            mirrored_at: 0,
+            mirror_fp: String::new(),
+            confirmed: true,
+            online,
+        };
+        let mut state = GuardFile::default();
+        state
+            .entries
+            .insert("wb:cn:u-offline".into(), make(STATE_DESKTOP, false));
+        state
+            .entries
+            .insert("wb:cn:u-quarantine".into(), make(STATE_QUARANTINE, true));
+        write_guard_at(&guard_file_path(), &state).unwrap();
+
+        let mut exclusions = BTreeMap::new();
+        merge_into_exclusions(Region::Cn, &mut exclusions);
+        assert_eq!(
+            exclusions.get("u-offline").map(String::as_str),
+            Some("desktop current account (reserved)"),
+            "客户端离线仍应把桌面当前账号排除出网关池"
+        );
+        assert!(desktop_owned_uids_from_state(Region::Cn).contains("u-offline"));
+        assert!(!desktop_owned_uids_from_state(Region::Cn).contains("u-quarantine"));
+        assert!(!desktop_owned_uids_from_state(Region::Global).contains("u-offline"));
+        assert_eq!(
+            exclusions.get("u-quarantine").map(String::as_str),
+            Some("desktop-guard (frozen)"),
+            "隔离号也应排除，但不能冒充桌面当前账号"
+        );
 
         drop(guard);
         let _ = std::fs::remove_dir_all(dir);

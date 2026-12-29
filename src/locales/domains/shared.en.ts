@@ -463,6 +463,9 @@ export const en = {
   "shared.gateway.pool.unexcludeDone": "Exclusion removed",
   "shared.gateway.pool.excludeFail": "Failed to exclude",
   "shared.gateway.pool.excludeHint": "Exclude = the gateway will never use this account (auto-pick, fallback, stickiness and pinning all skip it). It is NOT a disable - the account keeps working in the desktop client. Useful for reserving quota for your own use.",
+  "shared.gateway.pool.desktopReservedBadge": "Desktop reserved",
+  "shared.gateway.pool.desktopReservedHint":
+    "This is the WorkBuddy desktop's current account. Even while the desktop app is closed, the gateway reserves it and will not route to it, so opening the desktop later cannot make both sides share the same session. To release it to the pool, switch the desktop to another account first.",
   "shared.gateway.pool.reviveHint": "A disabled account never recovers on its own — Restore clears the disable and the cooldown at once so it rejoins rotation. If it is still unusable it will be disabled again.",
 
   // ---- Clipboard (clipboard.ts) ----

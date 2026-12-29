@@ -537,6 +537,17 @@ export function AccountPoolCard({
                         >
                           {meta.label}
                         </Badge>
+                        {/* ★ 桌面当前账号（含客户端离线）：网关默认保留，避免之后桌面重开时
+                            两边共用同一登录态。它不是用户手动排除，不能在这里取消。 */}
+                        {account.desktopReserved && (
+                          <Badge
+                            variant="secondary"
+                            className="shrink-0 text-warning"
+                            title={t("shared.gateway.pool.desktopReservedHint")}
+                          >
+                            {t("shared.gateway.pool.desktopReservedBadge")}
+                          </Badge>
+                        )}
                         {/* ★ 只有**真的不可用**（冷却 / 禁用）时才复述原因。
                             `cooldownReason` 是墙钟到期的字段，后端已被门控（两平台的 `status_list`
                             都只在 `cooling || disabled` 时给），这里再兜一层 —— 否则一条早已过期的
@@ -605,7 +616,7 @@ export function AccountPoolCard({
                             </Button>
                           </DemoAction>
                         )}
-                        {onExclude && (
+                        {onExclude && !account.desktopReserved && (
                           <DemoAction>
                             <Button
                               variant="outline"
@@ -674,6 +685,11 @@ export function AccountPoolCard({
         {onExclude && (
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {t("shared.gateway.pool.excludeHint")}
+          </p>
+        )}
+        {accounts.some((account) => account.desktopReserved) && (
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            {t("shared.gateway.pool.desktopReservedHint")}
           </p>
         )}
       </div>
