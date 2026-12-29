@@ -1012,6 +1012,16 @@ export const ENCRYPTED_CREDENTIAL_REASON = "encrypted_credential";
 export const SESSION_REVOKED_REASON = "session_revoked";
 
 /**
+ * 后端 `credits::UNAUTHORIZED_REASON` 的前端镜像。
+ *
+ * 表示本次上游请求被裸 401 / 403 拒绝，但响应里没有 12153 / invalid_grant
+ * 这类「令牌已吊销」的明确证据。它可能由一次短暂的鉴权失败引起，因此**不直接**
+ * 等同于 `session_revoked`；但 `credit.ok === false` 仍说明本次探测时凭据不可用，
+ * 详情页不能把它显示成「有效 / 可正常使用」。
+ */
+export const UNAUTHORIZED_REASON = "unauthorized";
+
+/**
  * 后端 `credits::AUTOMATION_PAUSED_REASON` 的前端镜像（issue #332 / #346）。
  *
  * 表示该账号被用户「暂停自动任务」（`automationPausedAt`），且凭据不可用 / 查询未成功：

@@ -13,7 +13,10 @@
 //! ## 约束
 //!
 //! - 仅 CN；且仅对「未被桌面端独占」的活跃账号（`desktop_guard::load_active_accounts_for`）。
-//! - 心跳/上报失败**不**标 `needs_relogin`、不修改账号库凭据，只做退避并记本地状态。
+//! - 心跳/上报失败只做退避并记本地状态，不改账号库凭据；**唯一例外**：同一账号此前
+//!   心跳成功过、本地 `access_token` 尚未过期，且连续两次心跳被 401 拒绝 ⇒ 认定服务端
+//!   会话已失效，落 `needs_relogin` + `session_revoked_at`（与网关裸 401 的单号隔离
+//!   同口径）。404/501、本地已过期的 token、从未成功过的端点都不触发该判定。
 //! - 404 / 501 视为端点未上线，退避 30 分钟；其余失败 30s→300s 指数退避。
 //! - 状态文件 `~/.buddy-switch/session_presence.json`（仅时间/失败数/上报指纹，**不含令牌**）。
 
@@ -161,6 +164,33 @@ pub fn failure_backoff_ms(failures: u32, status: u16) -> i64 {
     }
     let shift = failures.saturating_sub(1).min(4);
     (FAILURE_BASE_MS << shift).min(FAILURE_MAX_MS)
+}
+
+/// 一次心跳 401 是否足以把账号标成「会话已失效」。
+///
+/// 边界刻意收得很紧：账号必须**此前成功心跳过**（证明该端点对这枚令牌本来是通的）、
+/// 本地 `access_token` 仍未过期（排除「只是等刷新」）、token 是明文，且**连续两次**
+/// 401（排除单次抖动）。任一不满足都只记录失败与退避，不写账号库。
+fn heartbeat_rejection_proves_session_revoked(
+    account: &Value,
+    status: u16,
+    failures: u32,
+    last_heartbeat_ok_ms: i64,
+    now_ms: i64,
+) -> bool {
+    if status != 401 || failures < 2 || last_heartbeat_ok_ms <= 0 {
+        return false;
+    }
+    let has_plain_token = account::get_str(account, "access_token")
+        .map(|token| !token.trim().is_empty())
+        .unwrap_or(false);
+    if !has_plain_token {
+        return false;
+    }
+    account
+        .get("expiresAt")
+        .and_then(Value::as_i64)
+        .is_some_and(|expires_at| expires_at > now_ms)
 }
 
 /// 32 位十六进制请求 ID。
@@ -515,6 +545,26 @@ pub async fn run_once() -> Value {
                         truncate(&error.message, 160)
                     ),
                 );
+                if heartbeat_rejection_proves_session_revoked(
+                    &account,
+                    error.status,
+                    entry.failures,
+                    entry.last_heartbeat_ok_ms,
+                    now_ms(),
+                ) {
+                    let changed =
+                        account::mark_session_revoked_by_uid_for(Region::Cn, &uid, now_ms());
+                    if changed {
+                        runtime_log::warn(
+                            "presence",
+                            format!(
+                                "会话心跳连续 401 且本地令牌未过期 ⇒ 标记会话已失效（需重新登录）uid={} failures={}",
+                                short_uid(&uid),
+                                entry.failures
+                            ),
+                        );
+                    }
+                }
             }
         }
     }
@@ -595,6 +645,69 @@ mod tests {
         assert_eq!(failure_backoff_ms(99, 0), 300_000);
         assert_eq!(failure_backoff_ms(1, 404), 1_800_000);
         assert_eq!(failure_backoff_ms(1, 501), 1_800_000);
+    }
+
+    #[test]
+    fn heartbeat_rejection_only_revokes_confirmed_unexpired_sessions() {
+        let now = 1_800_000_000_000i64;
+        let account = json!({
+            "uid": "u1",
+            "access_token": "AT",
+            "expiresAt": now + 60_000,
+        });
+        // 此前成功过 + 本地 token 未过期 + 连续两次 401 ⇒ 可以认定。
+        assert!(heartbeat_rejection_proves_session_revoked(
+            &account,
+            401,
+            2,
+            now - 60_000,
+            now
+        ));
+        // 第一次 401 只记录失败，不抢跑。
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &account,
+            401,
+            1,
+            now - 60_000,
+            now
+        ));
+        // 从未成功过的端点 / 非 401 错误，不能当成会话失效。
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &account,
+            401,
+            5,
+            0,
+            now
+        ));
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &account,
+            500,
+            5,
+            now - 60_000,
+            now
+        ));
+        // 本地已过期（可能只是待刷新）、缺 expiresAt、没有明文 token ⇒ 都不标。
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &json!({"access_token": "AT", "expiresAt": now}),
+            401,
+            5,
+            now - 60_000,
+            now
+        ));
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &json!({"access_token": "AT"}),
+            401,
+            5,
+            now - 60_000,
+            now
+        ));
+        assert!(!heartbeat_rejection_proves_session_revoked(
+            &json!({"expiresAt": now + 60_000}),
+            401,
+            5,
+            now - 60_000,
+            now
+        ));
     }
 
     #[test]

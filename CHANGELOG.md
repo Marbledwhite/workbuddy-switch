@@ -3,6 +3,21 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.292246-owner-guard] — 2026-12-29
+
+凭据状态一致性修复：服务端拒绝凭据后，不再出现「卡片报被拒、详情仍显示有效」；持续 401 的心跳会回写「会话已失效」。
+
+### Fixed
+
+- **详情页「凭据有效 / 可正常使用」与卡片红字矛盾**：详情指标此前只看本地 `needsRelogin` 与 `expiresAt`；当积分查询遇到裸 401/403（`reason=unauthorized`，尚未落 `needs_relogin`）时，左侧卡片已经显示「该账号的登录凭据被服务端拒绝」，右侧却仍显示「有效」。现在详情页按 `credit.ok === false` 且 `reason` 为 `unauthorized` / `session_revoked` 显示「需重登 / 先重新登录」，并同步关闭签到入口与凭据不可用态。新增 `creditRejectsCredential` 及 8 个分支用例。
+- **会话心跳持续 401 不回写账号状态**：`session_presence.rs` 在「该账号此前心跳成功过 + 本地明文 access_token 未过期 + 连续两次心跳 401」时，调用 `account::mark_session_revoked_by_uid_for` 落 `needs_relogin=true`、`needs_relogin_reason=session_revoked` 与 `session_revoked_at`，让卡片徽标、筛选项和网关选号一起排除已失效账号。单次 401、5xx、404/501、本地已过期或从未成功过的端点都不触发，避免误标与重复刷新。
+
+### 说明
+
+- 积分探测的裸 401/403 仍只作为「本次不可用」的展示证据，不直接写 `needs_relogin`（可能是短暂鉴权失败）；是否永久标记由后续心跳的连续 401 + 本地未过期条件决定，或由网关实际请求拿到 401 后按既有单号隔离逻辑处理。
+- 恢复方式不变：在 BuddySwitch 内用 OAuth / 扫码重新登录，或在本机官方客户端已登录同一账号时「从客户端导入」；不要在 WorkBuddy 桌面端用「切换账号」加号，桌面切走会注销上一个账号的服务端会话。
+- 发布安装包为脱敏构建：仅打包程序本体、前端资源与运行时 DLL，不含开发机账号库、日志、配置或本机路径。
+
 ## [v2026.12.292057-owner-guard] — 2026-12-29
 
 登录态保全与防风控加固：短窗连续吊销止损熔断、账号独立出站连接池、刷新响应丢失防重放、后台任务错峰。

@@ -73,6 +73,7 @@ import { copyText } from "@/lib/clipboard";
 import { displayText } from "@/lib/display-text";
 import { formatDate } from "@/lib/format";
 import { regionDescriptor } from "@/lib/region";
+import { creditRejectsCredential } from "@/lib/session-status";
 import { scopeOf } from "@/lib/scope";
 import type { ExtensionSwitchOptions, LinkedSwitchReport, LinkedSwitchSelection } from "@/lib/switch-session-links";
 import { useRefreshAction } from "@/lib/use-refresh-action";
@@ -2124,7 +2125,11 @@ function RegionPanel({ region }: { region: Region }) {
     const checkedIn = checkinMap[detail.id];
     /* 与下面所有判定共用上面那一个 `now`（注释就写在 `const now` 上，别又各写一次）。 */
     const expired = detail.expiresAt != null && detail.expiresAt < now;
-    const credBad = expired || Boolean(detail.needsRelogin);
+    /* 凭据态不能只看本地字段：卡片红字可能来自一次 `unauthorized` 的积分探测
+       （裸 401/403，尚未落 needs_relogin），这里必须同步显示「需重登」，否则同一屏
+       左侧说「被服务端拒绝」、右侧说「有效 / 可正常使用」。 */
+    const creditRejected = creditRejectsCredential(credit);
+    const credBad = expired || Boolean(detail.needsRelogin) || creditRejected;
     /* 临期金额：闸门在 `credit-expiry.ts::expiringSubtextAmount` —— 未知（未查询 / 查询失败 /
        字段缺失 / 旧后端）与「确实是 0」**都不渲染副文本**。
        0 是绝大多数账号的常态，写成「7 天内到期 0 积分」等于把「一切正常」说成一条提醒，
@@ -2174,7 +2179,7 @@ function RegionPanel({ region }: { region: Region }) {
         key: "credential",
         label: t("shared.stat.credential"),
         valueText: credBad
-          ? detail.needsRelogin
+          ? detail.needsRelogin || creditRejected
             ? t("shared.stat.credentialRelogin")
             : t("shared.stat.credentialExpired")
           : t("shared.stat.credentialOk"),
@@ -2350,6 +2355,7 @@ function RegionPanel({ region }: { region: Region }) {
 
   const detailExpired =
     detail != null && typeof detail.expiresAt === "number" && detail.expiresAt < Date.now();
+  const detailCreditRejected = creditRejectsCredential(detail ? creditMap[detail.id] : undefined);
 
   /**
    * ★ 抽屉「操作」区：回调全部复用页面**既有**处理函数（刷新 / 签到 / 导出 / 权限诊断 / 删除）。
@@ -2359,7 +2365,11 @@ function RegionPanel({ region }: { region: Region }) {
     ? {
         onRefresh: () => onRefresh(detail),
         onCheckin: () => onCheckin(detail),
-        showCheckin: checkinMap[detail.id] === false && !detailExpired && !detail.needsRelogin,
+        showCheckin:
+          checkinMap[detail.id] === false &&
+          !detailExpired &&
+          !detail.needsRelogin &&
+          !detailCreditRejected,
         onExport: () => {
           setExportTargets([detail]);
           setExportOpen(true);
@@ -2367,7 +2377,7 @@ function RegionPanel({ region }: { region: Region }) {
         onPermission: () => onGuideToSetting(),
         onWebSession: region === "cn" ? () => setWebSessionTarget(detail) : undefined,
         onDelete: () => onDelete(detail),
-        credentialUnavailable: Boolean(detail.needsRelogin || detailExpired),
+        credentialUnavailable: Boolean(detail.needsRelogin || detailExpired || detailCreditRejected),
       }
     : null;
 

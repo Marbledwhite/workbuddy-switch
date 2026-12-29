@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   classifyCredentialBadge,
+  creditRejectsCredential,
   formatSessionAlive,
   sessionAliveMs,
 } from "@/lib/session-status";
@@ -53,5 +54,19 @@ describe("formatSessionAlive / sessionAliveMs", () => {
     expect(sessionAliveMs(1000, 5000)).toBe(4000);
     expect(sessionAliveMs(5000, 1000)).toBeNull();
     expect(sessionAliveMs(null, 5000)).toBeNull();
+  });
+});
+
+describe("creditRejectsCredential —— 积分探测与详情凭据态必须同口径", () => {
+  it("只有失败且 reason 明确是服务端拒绝时才算", () => {
+    expect(creditRejectsCredential({ ok: false, reason: "unauthorized" })).toBe(true);
+    expect(creditRejectsCredential({ ok: false, reason: "session_revoked" })).toBe(true);
+    // 成功、其他失败原因、旧后端没有 reason：都不能冒充「凭据被拒」。
+    expect(creditRejectsCredential({ ok: true, reason: null })).toBe(false);
+    expect(creditRejectsCredential({ ok: false, reason: "automation_paused" })).toBe(false);
+    expect(creditRejectsCredential({ ok: false, reason: "encrypted_credential" })).toBe(false);
+    expect(creditRejectsCredential({ ok: false, reason: null })).toBe(false);
+    expect(creditRejectsCredential(null)).toBe(false);
+    expect(creditRejectsCredential(undefined)).toBe(false);
   });
 });

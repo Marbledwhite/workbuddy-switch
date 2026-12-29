@@ -10,7 +10,7 @@
  * 优先级：账号受限 > 会话失效 > 过期 > 需重新登录。
  * 判据只看机器可读字段（`needsReloginReason === "session_revoked"`），不解析中文文案。
  */
-import { SESSION_REVOKED_REASON } from "@/lib/api";
+import { SESSION_REVOKED_REASON, UNAUTHORIZED_REASON } from "@/lib/api";
 
 export type CredentialBadgeKind =
   | "accountRestricted"
@@ -39,6 +39,21 @@ export function classifyCredentialBadge(
   if (typeof input.expiresAt === "number" && input.expiresAt < now) return "expired";
   if (input.needsRelogin === true) return "needsRelogin";
   return null;
+}
+
+/**
+ * 最近一次积分探测是否明确告诉我们「服务端拒绝了当前凭据」。
+ *
+ * 详情抽屉的「凭据」指标过去只看本地 `needsRelogin` / `expiresAt`，而卡片红字来自
+ * **同一次积分探测**的 `unauthorized` / `session_revoked`。当 401 没有走 12153 吊销
+ * 标记时，同一屏就会出现「被服务端拒绝」与「有效 / 可正常使用」互相打脸。
+ * 这里只认机器可读的 `reason`，不解析 `error` 中文文案。
+ */
+export function creditRejectsCredential(
+  credit?: { ok?: boolean; reason?: string | null } | null,
+): boolean {
+  if (!credit || credit.ok !== false) return false;
+  return credit.reason === SESSION_REVOKED_REASON || credit.reason === UNAUTHORIZED_REASON;
 }
 
 /** 该会话存活时长（毫秒）：作废时刻 − 登录/最近刷新时刻；任一缺失或为负 ⇒ `null`。 */
