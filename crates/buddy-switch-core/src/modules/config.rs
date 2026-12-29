@@ -217,6 +217,15 @@ pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 pub(crate) struct HomeOverrideGuard {
     _lock: std::sync::MutexGuard<'static, ()>,
     previous_new: Option<std::ffi::OsString>,
+    /// 覆盖前环境里的 `WORKBUDDY_CONFIG_DIR`（由 WorkBuddy 桌面 BashTool 等宿主继承而来）。
+    ///
+    /// ★ 2026-12-29 真实事故：WorkBuddy 桌面里跑 `cargo test` 时，子进程继承了
+    /// `WORKBUDDY_CONFIG_DIR=%USERPROFILE%\.workbuddy`；`auth_file::config_root_for`
+    /// 对它优先于 `home_dir()`，于是隔离 home 的单测仍把 `u-good` / 「好账号」夹具
+    /// 写进了**真实的** `~/.workbuddy/auth/workbuddy-desktop.info`。WorkBuddy 桌面检测到
+    /// 外部改动后把登录用户从真实账号切成空用户，正在进行的对话直接掉线。
+    /// 隔离 home 生效期间必须同时清掉这个外部覆盖；drop 时原样恢复。
+    previous_workbuddy_config_dir: Option<std::ffi::OsString>,
 }
 
 #[cfg(test)]
@@ -225,11 +234,23 @@ impl HomeOverrideGuard {
     /// 否则 [`validate_home_override`] 会忽略它）。
     pub(crate) fn set(dir: &std::path::Path) -> Self {
         let lock = env_lock();
+        Self::set_locked(lock, dir)
+    }
+
+    /// 已持有 `env_lock` 的版本：便于回归测试在同一个临界区里模拟宿主的
+    /// `WORKBUDDY_CONFIG_DIR` 环境。
+    fn set_locked(
+        lock: std::sync::MutexGuard<'static, ()>,
+        dir: &std::path::Path,
+    ) -> Self {
         let previous_new = std::env::var_os(BUDDY_SWITCH_HOME_ENV);
+        let previous_workbuddy_config_dir = std::env::var_os("WORKBUDDY_CONFIG_DIR");
         std::env::set_var(BUDDY_SWITCH_HOME_ENV, dir);
+        std::env::remove_var("WORKBUDDY_CONFIG_DIR");
         Self {
             _lock: lock,
             previous_new,
+            previous_workbuddy_config_dir,
         }
     }
 }
@@ -240,6 +261,10 @@ impl Drop for HomeOverrideGuard {
         match self.previous_new.take() {
             Some(value) => std::env::set_var(BUDDY_SWITCH_HOME_ENV, value),
             None => std::env::remove_var(BUDDY_SWITCH_HOME_ENV),
+        }
+        match self.previous_workbuddy_config_dir.take() {
+            Some(value) => std::env::set_var("WORKBUDDY_CONFIG_DIR", value),
+            None => std::env::remove_var("WORKBUDDY_CONFIG_DIR"),
         }
     }
 }
@@ -1990,6 +2015,47 @@ mod tests {
         assert_eq!(store_dir(), new_dir, "两目录并存时仍只用 ~/.buddy-switch");
 
         std::fs::remove_dir_all(&home).expect("cleanup isolated home");
+    }
+
+    /// ★★ 2026-12-29 事故回归：隔离 home 生效时必须同时屏蔽宿主的 `WORKBUDDY_CONFIG_DIR`。
+    ///
+    /// 事故：WorkBuddy 桌面 BashTool 里跑 `cargo test`，子进程继承了真实的
+    /// `WORKBUDDY_CONFIG_DIR=~\.workbuddy`；`auth_file::config_root_for` 优先读它，
+    /// 于是 `account::tests::import_local_refuses_expired_client_credential_without_touching_store`
+    /// 把 `u-good`/「好账号」夹具写进了真实认证文件，WorkBuddy 桌面随即掉登录。
+    #[test]
+    fn home_override_guard_neutralizes_ambient_workbuddy_config_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "buddy-switch-guard-wbcfg-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create isolated home");
+        let lock = env_lock();
+        let previous = std::env::var_os("WORKBUDDY_CONFIG_DIR");
+        let ambient = dir.join("real-client-root");
+        // 模拟 WorkBuddy 桌面给 BashTool 注入的真实客户端配置根。
+        std::env::set_var("WORKBUDDY_CONFIG_DIR", &ambient);
+        let guard = HomeOverrideGuard::set_locked(lock, &dir);
+        assert!(
+            std::env::var_os("WORKBUDDY_CONFIG_DIR").is_none(),
+            "隔离 home 期间必须屏蔽宿主的 WORKBUDDY_CONFIG_DIR"
+        );
+        assert_eq!(
+            crate::modules::auth_file::config_root_for(Region::Cn),
+            dir.join(".workbuddy"),
+            "认证文件应落在隔离 home 下"
+        );
+        drop(guard);
+        assert_eq!(
+            std::env::var_os("WORKBUDDY_CONFIG_DIR"),
+            Some(ambient.into_os_string()),
+            "drop 后必须恢复宿主原来的 WORKBUDDY_CONFIG_DIR"
+        );
+        match previous {
+            Some(value) => std::env::set_var("WORKBUDDY_CONFIG_DIR", value),
+            None => std::env::remove_var("WORKBUDDY_CONFIG_DIR"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 旧环境变量 `WB_SWITCH_HOME` 已**不再被识别**。

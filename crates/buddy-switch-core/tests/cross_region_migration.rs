@@ -68,6 +68,8 @@ fn unique_temp_dir(label: &str) -> PathBuf {
 struct IsolatedHome {
     _lock: MutexGuard<'static, ()>,
     previous: Option<String>,
+    /// 覆盖前的 `WORKBUDDY_CONFIG_DIR`（见 config.rs `HomeOverrideGuard` 的同名事故注释）。
+    previous_workbuddy_config_dir: Option<std::ffi::OsString>,
     dir: PathBuf,
 }
 
@@ -77,12 +79,16 @@ impl IsolatedHome {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let previous = std::env::var(BUDDY_SWITCH_HOME_ENV).ok();
+        let previous_workbuddy_config_dir = std::env::var_os("WORKBUDDY_CONFIG_DIR");
         let dir = unique_temp_dir(label);
         fs::create_dir_all(&dir).expect("create isolated home");
         std::env::set_var(BUDDY_SWITCH_HOME_ENV, &dir);
+        // 宿主的 WorkBuddy 客户端配置根不得把隔离测试带回真实 `~/.workbuddy`。
+        std::env::remove_var("WORKBUDDY_CONFIG_DIR");
         Self {
             _lock: lock,
             previous,
+            previous_workbuddy_config_dir,
             dir,
         }
     }
@@ -97,6 +103,10 @@ impl Drop for IsolatedHome {
         match &self.previous {
             Some(value) => std::env::set_var(BUDDY_SWITCH_HOME_ENV, value),
             None => std::env::remove_var(BUDDY_SWITCH_HOME_ENV),
+        }
+        match &self.previous_workbuddy_config_dir {
+            Some(value) => std::env::set_var("WORKBUDDY_CONFIG_DIR", value),
+            None => std::env::remove_var("WORKBUDDY_CONFIG_DIR"),
         }
         let _ = fs::remove_dir_all(&self.dir);
     }

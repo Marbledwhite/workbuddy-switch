@@ -123,6 +123,21 @@ fn presence_key(uid: &str) -> String {
     format!("cn:{uid}")
 }
 
+/// 首次（或重新上报后）心跳的**账号间初始相位**：0–45 秒，按 uid 稳定散开。
+///
+/// 借鉴 panel / hub 的后台任务错峰：多个账号首次上报后若都从 `next=0` 起步，会在
+/// 同一个 30 秒周期里排成一串连续心跳；给每个 uid 一个固定相位后，心跳时刻自然错开，
+/// 不再出现「同机同出口多号同一分钟齐发」这种可关联模式。
+fn initial_heartbeat_delay_ms(uid: &str) -> i64 {
+    // FNV-1a 64-bit：稳定、无需随机数状态，同一 uid 每次结果一致。
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in uid.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    (hash % 45_000) as i64
+}
+
 /// 解析 `next_heartbeat_seconds`（顶层或 `data.*`；夹到 10–3600，缺失/非法用 30）。
 pub fn parse_next_heartbeat_seconds(document: &Value) -> i64 {
     let raw = document
@@ -432,7 +447,9 @@ pub async fn run_once() -> Value {
             match send_report(&account, device_token.as_deref(), &device_id, &device_name).await {
                 Ok(()) => {
                     entry.reported_fingerprint = fingerprint;
-                    entry.next_heartbeat_at_ms = 0;
+                    // 按 uid 错开首次心跳（0–45s 相位），避免多账号同一周期齐发。
+                    entry.next_heartbeat_at_ms =
+                        now_ms().saturating_add(initial_heartbeat_delay_ms(&uid));
                     entry.last_error.clear();
                     dirty = true;
                     reported += 1;
@@ -684,5 +701,25 @@ mod tests {
         std::fs::write(&path, "{not json").unwrap();
         assert!(load_from(&path).accounts.is_empty());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn initial_heartbeat_delay_is_stable_and_bounded() {
+        assert_eq!(
+            initial_heartbeat_delay_ms("uid-a"),
+            initial_heartbeat_delay_ms("uid-a")
+        );
+        for uid in ["uid-a", "uid-b", "uid-c", "uid-long-0001"] {
+            let delay = initial_heartbeat_delay_ms(uid);
+            assert!(
+                (0..45_000).contains(&delay),
+                "相位应落在 0–45 秒内，实际 {delay}"
+            );
+        }
+        assert_ne!(
+            initial_heartbeat_delay_ms("uid-a"),
+            initial_heartbeat_delay_ms("uid-b"),
+            "不同 uid 应错开相位"
+        );
     }
 }

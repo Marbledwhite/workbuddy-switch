@@ -442,8 +442,12 @@ npm/                     # npm 包（尚未发布）
 
 - [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch) — 借鉴 WorkBuddy 账号数据格式与多账号切换思路。
 - [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) — 借鉴把模型额度封装成 OpenAI 兼容接口的思路。
+- [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) 社区 — 上游基线及公开讨论（#389 @zouanbing、#390 @Cooky0606、#366/#361/#351/#317 等）。
+- [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel)（@yreidev）— 借鉴短窗 12153 止损熔断、按账号独立连接池、按号错峰的设计思路。
+- [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)（@niyouqianma）— 借鉴按 UID 隔离连接池、刷新响应丢失防重放（PR #277 @daviesjoin-afk）与设备令牌实测（issue #278 @9191god）的思路。
+- [ithtelab/workbuddy-manager](https://github.com/ithtelab/workbuddy-manager)（@ithtelab）— 有效期与刷新处理等工程细节参考。
 
-以上项目各自遵循其自身许可；本项目为独立实现，与它们不存在隶属、合作或背书关系，相关名称与商标归各自权利人所有。
+以上项目各自遵循其自身许可（其中 workbuddy2api-panel 为 AGPL-3.0）；本项目为独立实现，仅借鉴公开思路、未复制其源码，与它们不存在隶属、合作或背书关系，相关名称与商标归各自权利人所有。
 
 ## 相关项目
 

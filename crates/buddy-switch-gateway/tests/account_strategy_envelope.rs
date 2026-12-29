@@ -30,6 +30,10 @@ async fn envelope_credentials_are_refused_instead_of_sent_as_empty_bearer() {
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).expect("创建隔离目录");
     std::env::set_var("BUDDY_SWITCH_HOME", &home);
+    // ★ 2026-12-29 事故：WorkBuddy 桌面 BashTool 的 `WORKBUDDY_CONFIG_DIR` 会继承给测试子进程，
+    //   而 `auth_file::config_root_for` 优先读它 —— 不清掉的话下面的
+    //   `auth_file_path_for(Region::Cn)` 会指向**真实**认证文件并把夹具写进去。
+    std::env::remove_var("WORKBUDDY_CONFIG_DIR");
 
     let envelope = json!({"$wbEncrypted": 1, "envelope": "blob"});
 

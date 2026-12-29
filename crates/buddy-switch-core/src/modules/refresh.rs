@@ -425,6 +425,102 @@ fn clear_revocation_backoff(region: Region, account: &Value) {
 }
 
 // ---------------------------------------------------------------------------
+// 刷新响应丢失防重放（借鉴 workbuddy2api-hub：区分「请求未发出」与「响应丢失」）
+// ---------------------------------------------------------------------------
+
+/// 响应丢失后，同一枚 refresh_token 的保护时长：30 分钟。
+///
+/// 上游 refresh token 是一次性轮换：请求可能已经到达并被处理，只是响应在网络上丢了。
+/// 此时账号库里仍是**旧** rt 指纹；若下一轮刷新又拿它去打上游，就是 reuse detection
+/// ⇒ 整个令牌族被吊销（12153）。保护期内不再重放同一枚旧 rt；令牌换掉（重登 / 客户端
+/// 已轮换）立即解除，到期后允许再确认一次。
+const LOST_RESPONSE_GUARD_MS: i64 = 30 * 60 * 1000;
+
+/// 判断刷新失败的传输层错误是否属于「响应可能丢失」：
+/// 请求可能已到达上游，但响应没回来（超时 / 连接被重置 / EOF / 读失败）。
+///
+/// 明确的「连接未建立」类错误（DNS 解析失败、连接被拒绝）请求没有发出去，
+/// 不触发保护，避免无谓地挡住刷新 30 分钟。
+fn refresh_error_may_lose_response(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    const MARKERS: &[&str] = &[
+        "timed out",
+        "timeout",
+        "reset",
+        "broken pipe",
+        "unexpected eof",
+        "unexpected end of file",
+        "connection closed",
+        "incomplete message",
+        "forcibly closed",
+        "failed to read",
+        "response body",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// 当前账号是否仍在「响应丢失保护期」内（且持有的仍是当时那枚 rt）。
+fn lost_response_guard_until(region: Region, account: &Value, now: i64) -> Option<i64> {
+    let key = backoff_key(region, account);
+    let entry = load_backoff_entries().get(&key)?.clone();
+    let lost_fp = entry.get("lostRtFp").and_then(Value::as_str)?;
+    let lost_at = entry.get("lostAtMs").and_then(Value::as_i64)?;
+    let until = lost_at.saturating_add(LOST_RESPONSE_GUARD_MS);
+    if now >= until {
+        return None;
+    }
+    let current_rt = account
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if token_fingerprint(current_rt) != lost_fp {
+        return None;
+    }
+    Some(until)
+}
+
+/// 记录一次「刷新响应可能丢失」：保存当时那枚 rt 的指纹与时间（不存令牌原文）。
+///
+/// 与 [`mark_revocation_backoff`] 共用同一份台账（`revocation_backoff.json`）；
+/// 字段按对象合并，吊销退避的 `coolingUntilMs`/`rtFp` 不会被冲掉。
+fn mark_lost_response(region: Region, account: &Value, rt_fp: &str, now: i64) {
+    if rt_fp.is_empty() || rt_fp == "<empty>" {
+        return;
+    }
+    let key = backoff_key(region, account);
+    let mut entries = load_backoff_entries();
+    let mut entry = entries
+        .get(&key)
+        .cloned()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(object) = entry.as_object_mut() {
+        object.insert("lostRtFp".to_string(), json!(rt_fp));
+        object.insert("lostAtMs".to_string(), json!(now));
+    }
+    entries.insert(key, entry);
+    save_backoff_entries(&entries);
+}
+
+/// 刷新成功后清掉「响应丢失」保护（凭据已恢复 / 已换新代）。
+fn clear_lost_response(region: Region, account: &Value) {
+    let key = backoff_key(region, account);
+    let mut entries = load_backoff_entries();
+    let Some(object) = entries.get_mut(&key).and_then(Value::as_object_mut) else {
+        return;
+    };
+    let removed_fp = object.remove("lostRtFp");
+    let removed_at = object.remove("lostAtMs");
+    let empty = object.is_empty();
+    if empty {
+        entries.remove(&key);
+    }
+    if removed_fp.is_some() || removed_at.is_some() {
+        save_backoff_entries(&entries);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 反方向凭据回写（issue #313 A84493）：轮换成功后同步给未运行的官方客户端
 // ---------------------------------------------------------------------------
 
@@ -964,6 +1060,15 @@ pub async fn refresh_account_token_for(
         ));
         return account;
     }
+    // ★ 刷新响应丢失防重放：上次刷新请求可能已在上游轮换，但响应丢了 ——
+    //   保护期内不拿同一枚旧 refresh_token 再打（否则 reuse detection → 12153）。
+    if let Some(until) = lost_response_guard_until(region, &account, now_ms()) {
+        account["refresh_transient_error"] = json!(format!(
+            "上次刷新请求响应丢失，上游可能已轮换该 refresh_token；为防重用检测（12153）保护至 {} 后再核对（换新令牌或重新登录立即解除）",
+            until
+        ));
+        return account;
+    }
     let previous_access_token = account
         .get("access_token")
         .and_then(|value| value.as_str())
@@ -1076,6 +1181,7 @@ pub async fn refresh_account_token_for(
                 Ok(saved) => {
                     let healed = saved;
                     clear_revocation_backoff(region, &healed);
+                    clear_lost_response(region, &healed);
                     if uid_owned != "<no-uid>" {
                         let rt_fp_after = healed
                             .get("refresh_token")
@@ -1172,6 +1278,18 @@ pub async fn refresh_account_token_for(
                     }
                 }
             }
+        }
+        // ★ 响应丢失防重放：把「这枚 rt 的响应丢了」记进台账，30 分钟内不再重放它。
+        if transient && code == -1 && refresh_error_may_lose_response(&message) {
+            mark_lost_response(region, &account, &rt_fp_before, now_ms());
+            eprintln!(
+                "[refresh] 刷新响应丢失（可能已在上游轮换）region={} account={} rt_fp={} 保护 {} 分钟不重放 msg={}",
+                region.as_str(),
+                uid_owned,
+                rt_fp_before,
+                LOST_RESPONSE_GUARD_MS / 60_000,
+                message.chars().take(120).collect::<String>(),
+            );
         }
         // 失败详情只挂返回值：落盘副本先摘掉临时字段；仍要 upsert，否则
         // `try_unlock` 解出的明文白解了（见函数头注释）。暂时性分支不动标记语义。
@@ -1272,8 +1390,9 @@ pub async fn refresh_account_token_for(
             );
         }
     }
-    // 凭据已恢复：清掉之前记的吊销退避。
+    // 凭据已恢复：清掉之前记的吊销退避与响应丢失保护。
     clear_revocation_backoff(region, &account);
+    clear_lost_response(region, &account);
     // issue #353：刷新成功此前只落台账、不写运行日志，成功链路在运行日志里不可见。
     if uid_owned != "<no-uid>" {
         crate::modules::runtime_log::info(
@@ -2413,5 +2532,27 @@ mod tests {
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 刷新响应丢失防重放：超时 / 连接重置 / EOF 视为「响应可能丢失」；
+    /// 明确的连接未建立（DNS / 拒绝连接）不触发保护，避免无谓挡住刷新。
+    #[test]
+    fn lost_response_markers_distinguish_timeout_from_connect_failure() {
+        assert!(refresh_error_may_lose_response(
+            "error sending request for url (https://www.workbuddy.cn/...): operation timed out"
+        ));
+        assert!(refresh_error_may_lose_response("connection reset by peer"));
+        assert!(refresh_error_may_lose_response(
+            "unexpected eof during chunk size line"
+        ));
+        assert!(refresh_error_may_lose_response(
+            "incomplete message: connection closed before message completed"
+        ));
+        assert!(!refresh_error_may_lose_response(
+            "error sending request for url (https://www.workbuddy.cn/...): dns error: failed to lookup address information"
+        ));
+        assert!(!refresh_error_may_lose_response(
+            "tcp connect error: Connection refused (os error 10061)"
+        ));
     }
 }

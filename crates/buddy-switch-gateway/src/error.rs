@@ -70,6 +70,15 @@ pub enum GatewayError {
         /// 池内该域的账号总数（含被排除的：它只影响「能不能选」，不影响「号是好的」）。
         total: usize,
     },
+    /// **连续吊销止损熔断中** → **503** + `Retry-After`（借鉴 workbuddy2api-panel 熔断门）。
+    ///
+    /// 短窗内多个不同账号连续被上游作废（裸 401 / 12153）时，继续换号重试只会把剩下
+    /// 的健康号一起试死。此时本进程熔断片刻：期间对话请求一次都不发上游，直接 503，
+    /// 让客户端按 Retry-After 退避，用户有时间检查账号与登录态。
+    AuthCircuitOpen {
+        /// 距熔断结束的剩余秒数（至少 1）。
+        remain_secs: u64,
+    },
     /// **模型闸门暂停中** → **503** + `Retry-After`（issue #106）。
     ///
     /// ## 为什么必须与 `no_credential` 分开
@@ -278,6 +287,8 @@ impl GatewayError {
             GatewayError::ModelDisabled { .. } => 403,
             // 503 = 并发占满。凭据正常、几秒内自愈 ⇒ 让客户端退避重试，别去改登录态。
             GatewayError::PoolBusy { .. } => 503,
+            // 503 = 连续吊销止损熔断（短窗内多个账号被作废，停止把健康号挨个试死）。
+            GatewayError::AuthCircuitOpen { .. } => 503,
             // 503 = 模型闸门暂停（issue #106）。与 PoolBusy 同一档语义：
             // 「此刻不可用、稍后自愈、与你的凭据无关」。**绝不能**是 401。
             GatewayError::ModelGatePaused { .. } => 503,
@@ -302,6 +313,7 @@ impl GatewayError {
     pub fn retry_after_secs(&self) -> Option<u64> {
         match self {
             GatewayError::PoolBusy { .. } => Some(POOL_BUSY_RETRY_AFTER_SECS),
+            GatewayError::AuthCircuitOpen { remain_secs } => Some((*remain_secs).max(1)),
             GatewayError::ModelGatePaused { remain_secs, .. } => Some((*remain_secs).max(1)),
             _ => None,
         }
@@ -327,6 +339,7 @@ impl GatewayError {
             GatewayError::BadRequest(_) => "bad_request",
             GatewayError::ModelDisabled { .. } => "model_disabled",
             GatewayError::PoolBusy { .. } => "pool_busy",
+            GatewayError::AuthCircuitOpen { .. } => "auth_circuit_open",
             GatewayError::ModelGatePaused { .. } => "model_gate_paused",
             GatewayError::KeyQuotaExceeded { .. } => "key_quota_exceeded",
             GatewayError::Internal(_) => "internal",
@@ -394,6 +407,13 @@ impl GatewayError {
                 "本机{}账号库有 {total} 个账号，可用的那些此刻全被在途请求占满（凭据与余额都正常）：\
                  稍等几秒重试即可；若长期如此，请在「网关 → 账号池」调高每账号在途上限或增加账号",
                 region_display(*region)
+            ),
+            // 连续吊销止损熔断：不点账号名、不泄露内部细节；必须含 HTTP 503（客户端按文本
+            // 正则归为可重试的 SERVER），且不能用配额类措辞（会变成不可重试的 QUOTA）。
+            GatewayError::AuthCircuitOpen { remain_secs } => format!(
+                "连续吊销止损熔断已开启（HTTP 503）：短时间内有多个账号被上游作废，\
+                 网关已暂停对话转发约 {remain_secs} 秒，避免继续消耗其它账号；\
+                 请稍后重试，并前往「网关 → 账号池」检查是否有账号需要重新登录"
             ),
             // ★ issue #106：模型闸门暂停必须自证「哪个模型 / 失败几次 / 还剩多久」。
             //   改造前这条路径落到 `no_credential`，用户读到的是「凭据无效」——

@@ -1,0 +1,40 @@
+{
+  "version": "2026.12.292057",
+  "publishedAt": "2026-12-29T22:25:00+08:00",
+  "sections": [
+    {
+      "title": "新增",
+      "items": [
+        "连续吊销止损熔断门：120 秒窗口内 ≥2 个不同账号被上游作废（裸 401 / 12153）⇒ 熔断 120 秒，期间 LLM 对话请求入口直接返回 503 + Retry-After，不再消耗任何账号；本轮触发后立即停止换号",
+        "按账号隔离出站连接池：每个 uid 独立 reqwest::Client（独立 TCP/TLS 连接池），不同账号不再复用长连接",
+        "刷新响应丢失防重放：传输层超时/连接重置/EOF 时记录该枚 refresh_token 指纹，30 分钟内不重放同一枚旧 rt，避免 reuse detection 导致 12153",
+        "后台任务错峰：会话心跳首轮按 uid 加 0–45 秒相位；定时签到/旅行/活跃/保活默认抖动 10 分钟（按账号独立偏移）"
+      ]
+    },
+    {
+      "title": "修复",
+      "items": [
+        "测试隔离泄漏导致 WorkBuddy 桌面掉登录：HomeOverrideGuard 与集成测试隔离守卫临时清除宿主继承的 WORKBUDDY_CONFIG_DIR（drop 时恢复），防止 cargo test 把 u-good/好账号夹具写进真实 ~/.workbuddy/auth/workbuddy-desktop.info；新增回归测试",
+        "定时排程结构单测显式关闭抖动（without_jitter），与默认 10 分钟错峰后仍可精确断言时点/同槽"
+      ]
+    },
+    {
+      "title": "说明",
+      "items": [
+        "多客户端凭据持有者（同账号官方客户端运行中不刷新 / 桌面独占守卫 / 客户端代次回捕）沿用已有实现",
+        "device-token 评估结论：继续使用本机官方 turing-sdk 设备级令牌，不按 uid 伪造/派生、不落盘",
+        "安装包为脱敏构建：不含本地账号数据、凭据、日志或个人路径"
+      ]
+    },
+    {
+      "title": "致谢（思路借鉴，独立重写）",
+      "items": [
+        "NextAgentX/qoder-trae-workbuddy-switch 上游与社区：#389 @zouanbing、#390 @Cooky0606、#366/#361/#351/#317 的公开分析",
+        "yreidev/workbuddy2api-panel（@yreidev）：短窗 12153 熔断、按号连接池、按号错峰",
+        "niyouqianma/workbuddy2api-hub（@niyouqianma）：按 UID 连接池、刷新响应丢失区分；PR #277 @daviesjoin-afk、issue #278 @9191god",
+        "ithtelab/workbuddy-manager（@ithtelab）：有效期与刷新处理参考"
+      ]
+    }
+  ],
+  "history": []
+}

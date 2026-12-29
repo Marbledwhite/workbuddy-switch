@@ -382,21 +382,103 @@ pub enum UpstreamChatResult {
     },
 }
 
+/// 按账号隔离出站连接池所需的构建参数（与网关的出站超时纪律保持一致）。
+#[derive(Debug, Clone, Copy)]
+pub struct ClientPoolConfig {
+    /// TCP/TLS 建连超时（毫秒）。
+    pub connect_timeout_ms: u64,
+    /// 两次读之间的间隔上限（毫秒）。
+    pub read_timeout_ms: u64,
+    /// 单账号连接池的空闲连接上限（不同账号不共享连接复用）。
+    pub pool_max_idle_per_host: usize,
+    /// 是否禁用系统代理（默认直连，与网关一致）。
+    pub no_proxy: bool,
+}
+
+/// 按账号隔离的连接池最多缓存多少个客户端；超出后整体清空重建（防御异常增长）。
+const MAX_ACCOUNT_CLIENTS: usize = 128;
+
 /// 上游 HTTP 客户端。一个实例服务整个网关；凭据逐请求传入。
+///
+/// ## 按账号隔离出站连接池（借鉴 workbuddy2api-hub / panel）
+///
+/// 默认（[`Self::new`]）所有账号复用同一个 `reqwest::Client`（共享 TCP/TLS 连接池）。
+/// 启用 [`Self::with_isolated_pools`] 后，每个账号（按 uid）在首次出站时构建**自己的**
+/// `reqwest::Client`：独立连接池、独立空闲连接上限，不与其他账号复用同一条长连接 ——
+/// 减少「同 IP 下不同账号共用连接/TLS 会话」这一可关联特征。
 pub struct UpstreamClient {
     http: reqwest::Client,
+    pool_config: Option<ClientPoolConfig>,
+    clients: std::sync::Mutex<HashMap<String, reqwest::Client>>,
 }
 
 impl UpstreamClient {
-    /// 用给定的 reqwest 客户端构造。
+    /// 用给定的 reqwest 客户端构造（所有账号共享同一连接池）。
     pub fn new(http: reqwest::Client) -> Self {
-        Self { http }
+        Self {
+            http,
+            pool_config: None,
+            clients: std::sync::Mutex::new(HashMap::new()),
+        }
     }
 
-    /// 所有账号复用网关共享出口；账号配置中的旧代理映射不会参与路由。
+    /// 构造并启用**按账号独立连接池**（每个 uid 一个 `reqwest::Client`）。
+    pub fn with_isolated_pools(http: reqwest::Client, config: ClientPoolConfig) -> Self {
+        Self {
+            http,
+            pool_config: Some(config),
+            clients: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 按账号选择出站客户端：启用隔离时返回该 uid 专属客户端（懒构建、缓存）；
+    /// 未启用或账号无稳定 uid 时回落到共享客户端。所有账号仍共用同一个出口，
+    /// 账号配置中的旧代理映射不会参与路由。
     fn client_for_account(&self, acc: &Value) -> Result<reqwest::Client, String> {
-        let _ = acc;
-        Ok(self.http.clone())
+        let Some(cfg) = self.pool_config else {
+            return Ok(self.http.clone());
+        };
+        let key = ["uid", "id"]
+            .iter()
+            .find_map(|field| {
+                acc.get(*field)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            })
+            .unwrap_or("");
+        if key.is_empty() {
+            return Ok(self.http.clone());
+        }
+        let mut clients = match self.clients.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(existing) = clients.get(key) {
+            return Ok(existing.clone());
+        }
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(
+                cfg.connect_timeout_ms.max(1_000),
+            ))
+            .read_timeout(std::time::Duration::from_millis(
+                cfg.read_timeout_ms.max(1_000),
+            ))
+            .pool_max_idle_per_host(cfg.pool_max_idle_per_host.max(1));
+        if cfg.no_proxy {
+            builder = builder.no_proxy();
+        }
+        match builder.build() {
+            Ok(client) => {
+                if clients.len() >= MAX_ACCOUNT_CLIENTS {
+                    clients.clear();
+                }
+                clients.insert(key.to_string(), client.clone());
+                Ok(client)
+            }
+            // 构建失败（极少见）：回落到共享客户端，不阻断请求。
+            Err(_) => Ok(self.http.clone()),
+        }
     }
 
     /// POST chat 端点；成功返回原始 SSE 响应。

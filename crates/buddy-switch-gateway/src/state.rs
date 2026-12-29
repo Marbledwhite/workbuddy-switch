@@ -142,10 +142,34 @@ pub struct GatewayConfig {
     /// 所以改为暂停整池转发：期间不选号、不换号、不向上游发请求。
     #[serde(default = "default_auth_reject_pool_cooldown_ms", alias = "authRejectPoolCooldownMs")]
     pub auth_reject_pool_cooldown_ms: i64,
+    /// 连续吊销止损熔断时长（毫秒，默认 120000 = 2 分钟；`0` = 关闭）。
+    ///
+    /// 短窗内多个不同账号连续被上游作废（裸 401 / 12153）⇒ 熔断该时长：
+    /// 期间对话请求直接 503 + Retry-After，一个号都不消耗。
+    #[serde(default = "default_revocation_breaker_ms", alias = "revocationBreakerMs")]
+    pub revocation_breaker_ms: i64,
+    /// 熔断统计窗口（毫秒，默认 120000 = 2 分钟）。
+    #[serde(default = "default_revocation_breaker_window_ms", alias = "revocationBreakerWindowMs")]
+    pub revocation_breaker_window_ms: i64,
+    /// 触发熔断所需的**不同账号**数（默认 2；`0` = 关闭）。
+    #[serde(default = "default_revocation_breaker_threshold", alias = "revocationBreakerThreshold")]
+    pub revocation_breaker_threshold: usize,
 }
 
 fn default_auth_reject_pool_cooldown_ms() -> i64 {
     15 * 60 * 1000
+}
+
+fn default_revocation_breaker_ms() -> i64 {
+    120 * 1000
+}
+
+fn default_revocation_breaker_window_ms() -> i64 {
+    120 * 1000
+}
+
+fn default_revocation_breaker_threshold() -> usize {
+    2
 }
 
 impl Default for GatewayConfig {
@@ -171,6 +195,9 @@ impl Default for GatewayConfig {
             model_efforts: std::collections::HashMap::new(),
             upstream_via_proxy: false,
             auth_reject_pool_cooldown_ms: default_auth_reject_pool_cooldown_ms(),
+            revocation_breaker_ms: default_revocation_breaker_ms(),
+            revocation_breaker_window_ms: default_revocation_breaker_window_ms(),
+            revocation_breaker_threshold: default_revocation_breaker_threshold(),
         }
     }
 }
@@ -446,6 +473,8 @@ pub struct GatewayState {
     /// ★ 本地补丁（owner）：裸 401/403 后的**整池冷却**截止时刻（毫秒，按区域）。
     /// 进程内内存态：重启即清空（与模型闸门同一纪律，不留陈旧暂停）。
     pub auth_reject_cooldown_until: Arc<RwLock<HashMap<Region, i64>>>,
+    /// 短窗连续吊销止损熔断门（进程内内存态；重启清零）。
+    pub revocation_breaker: Arc<crate::revocation_breaker::RevocationBreaker>,
 }
 
 impl GatewayState {
@@ -495,7 +524,15 @@ impl GatewayState {
             builder = builder.no_proxy();
         }
         let http = builder.build().unwrap_or_else(|_| reqwest::Client::new());
-        let upstream = Arc::new(UpstreamClient::new(http));
+        // ★ 按账号隔离出站连接池（借鉴 workbuddy2api-hub / panel）：每个 uid 独立
+        //   reqwest::Client，不同账号不复用 TCP/TLS 长连接。
+        let client_pool = buddy_switch_core::modules::upstream::ClientPoolConfig {
+            connect_timeout_ms: 10_000,
+            read_timeout_ms: 300_000,
+            pool_max_idle_per_host: 6,
+            no_proxy: !config.upstream_via_proxy,
+        };
+        let upstream = Arc::new(UpstreamClient::with_isolated_pools(http, client_pool));
         let strategies = Arc::new(RwLock::new(load_strategies()));
         let (prompt, prompt_error) = match PromptMode_::parse(&config.prompt_mode) {
             Ok(mode) => {
@@ -548,7 +585,39 @@ impl GatewayState {
             last_error: Arc::new(RwLock::new(None)),
             body_limit_bytes: body_limit_bytes(config.max_body_mb),
             auth_reject_cooldown_until: Arc::new(RwLock::new(HashMap::new())),
+            revocation_breaker: Arc::new(crate::revocation_breaker::RevocationBreaker::new(
+                config.revocation_breaker_window_ms,
+                config.revocation_breaker_threshold,
+                config.revocation_breaker_ms,
+            )),
         }
+    }
+
+    /// 记一次吊销型鉴权失败（裸 401 / 12153）到止损熔断门；触发时写运行日志。
+    pub fn note_auth_revocation(
+        &self,
+        uid: &str,
+        now_ms: i64,
+        source: &str,
+    ) -> crate::revocation_breaker::RecordOutcome {
+        let outcome = self.revocation_breaker.record(uid, now_ms);
+        if outcome.tripped {
+            buddy_switch_core::modules::runtime_log::warn(
+                "wb-chat",
+                format!(
+                    "连续吊销止损熔断触发（{source}）：{} 秒窗口内 {} 个不同账号被作废 → 暂停对话转发 {} 秒（期间直接 503，不消耗任何账号）",
+                    (self.revocation_breaker.open_ms() / 1000).max(1),
+                    outcome.distinct_accounts,
+                    (self.revocation_breaker.open_ms() / 1000).max(1),
+                ),
+            );
+        }
+        outcome
+    }
+
+    /// 连续吊销熔断剩余毫秒（`0` = 未熔断或已关闭）。
+    pub fn auth_circuit_remaining_ms(&self, now_ms: i64) -> i64 {
+        self.revocation_breaker.remaining_ms(now_ms)
     }
 
     /// 整池冷却的剩余毫秒（`0` = 未暂停）。
@@ -849,6 +918,10 @@ mod tests {
             "upstream_via_proxy",
             // ★ 本地补丁（owner）：裸 401/403 后整池冷却时长
             "auth_reject_pool_cooldown_ms",
+            // 连续吊销止损熔断门（借鉴 workbuddy2api-panel）
+            "revocation_breaker_ms",
+            "revocation_breaker_window_ms",
+            "revocation_breaker_threshold",
         ]
         .into_iter()
         .collect();

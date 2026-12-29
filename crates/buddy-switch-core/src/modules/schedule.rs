@@ -363,16 +363,18 @@ pub fn default_schedule() -> ScheduleConfig {
         // 老配置（09:00）由 `qoder::checkin::retry_after_ms` 的「窗口感知补跑」兜住。
         qoder_checkin_times: vec![at_hm(10, 5), at(21)],
         qoder_keepalive_times: vec![at(22)],
-        // 抖动**默认全关**：它改变「几点触发」这一既有行为，不能替老用户默认打开。
-        checkin_jitter_minutes: 0,
-        travel_jitter_minutes: 0,
-        activity_jitter_minutes: 0,
-        keepalive_jitter_minutes: 0,
-        cat_jitter_minutes: 0,
-        trae_checkin_jitter_minutes: 0,
-        trae_jwt_refresh_jitter_minutes: 0,
-        qoder_checkin_jitter_minutes: 0,
-        qoder_keepalive_jitter_minutes: 0,
+        // 抖动默认 10 分钟（借鉴 panel / hub 的签到错峰）：按**账号**独立偏移
+        // （salt = `任务|账号 id`），同一任务下各账号不再落在同一分钟连发。
+        // 老配置里显式写 0 的保持 0（用户可自行在设置里调）。
+        checkin_jitter_minutes: 10,
+        travel_jitter_minutes: 10,
+        activity_jitter_minutes: 10,
+        keepalive_jitter_minutes: 10,
+        cat_jitter_minutes: 10,
+        trae_checkin_jitter_minutes: 10,
+        trae_jwt_refresh_jitter_minutes: 10,
+        qoder_checkin_jitter_minutes: 10,
+        qoder_keepalive_jitter_minutes: 10,
         checkin_enabled: true,
         travel_enabled: true,
         activity_enabled: true,
@@ -723,6 +725,16 @@ mod tests {
         names
     }
 
+    /// 结构用例（断言精确时点 / 同槽分组）用：关掉默认 10 分钟抖动。
+    /// 抖动的真实行为由 `jitter_defaults_to_ten_and_round_trips`、
+    /// `next_wake_uses_jittered_times` 等用例单独覆盖。
+    fn without_jitter(mut cfg: ScheduleConfig) -> ScheduleConfig {
+        for task in ScheduleTask::all() {
+            task.set_jitter(&mut cfg, 0);
+        }
+        cfg
+    }
+
     #[test]
     fn defaults_match_reference_and_enable_all_tasks() {
         let cfg = default_schedule();
@@ -1044,8 +1056,9 @@ mod tests {
 
     #[test]
     fn next_wake_groups_multiple_tasks_on_same_hour() {
-        // 默认配置下 checkin / travel / trae_jwt_refresh 都在 9 点；08:00 唤醒时三者同槽。
-        let cfg = default_schedule();
+        // 结构：关掉抖动后，默认配置下 checkin / travel / trae_jwt_refresh 都在 9 点；
+        // 08:00 唤醒时三者同槽。（默认抖动 10 分钟时三者会各自错开，见 next_wake_uses_jittered_times。）
+        let cfg = without_jitter(default_schedule());
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1058,7 +1071,7 @@ mod tests {
     fn next_wake_returns_earliest_across_task_families() {
         // 08:00：cat=1(次日) / activity=10 / checkin&travel&trae_jwt_refresh=9 /
         // keepalive=22 → 9 点。
-        let cfg = default_schedule();
+        let cfg = without_jitter(default_schedule());
         let (at, kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 8, 0));
         assert_eq!(at, Some(cst_ms(2026, 9, 16, 9, 0)));
         assert_eq!(
@@ -1070,7 +1083,7 @@ mod tests {
     /// 分钟粒度必须真的影响**唤醒时刻**，而不只是配置里多存了两个数字。
     #[test]
     fn next_wake_honours_minute_level_times() {
-        let mut cfg = default_schedule();
+        let mut cfg = without_jitter(default_schedule());
         // 把签到挪到 09:37，其余任务全部关掉 ⇒ 下一次唤醒必须是 09:37。
         cfg.checkin_times = vec![t(9, 37)];
         // 走 `set_enabled`（宏生成的按任务写开关）而不是手写 match：新增一类任务时
@@ -1088,7 +1101,7 @@ mod tests {
     #[test]
     fn disabling_activity_does_not_affect_cat() {
         // 五类开关互相独立：单独关闭 activity 不应影响其它任务的排程。
-        let mut cfg = default_schedule();
+        let mut cfg = without_jitter(default_schedule());
         cfg.activity_times = vec![t(10, 0)];
         let (_, all_kinds) = next_wake(&cfg, cst_ms(2026, 9, 16, 9, 30));
         assert!(all_kinds.contains(&ScheduleTask::Activity));
@@ -1528,23 +1541,35 @@ mod tests {
     // 随机抖动（issue #27 的另一支）
     // -----------------------------------------------------------------------
 
-    /// 默认**全关**，且 `0` 能原样往返（保存一次不会把「关」变成别的值）。
+    /// 默认 10 分钟（按账号错峰），且默认值能原样往返；显式 `0` 仍可关闭。
     #[test]
-    fn jitter_defaults_to_off_and_round_trips() {
+    fn jitter_defaults_to_ten_and_round_trips() {
         let cfg = default_schedule();
         for task in ScheduleTask::all() {
-            assert_eq!(task.jitter(&cfg), 0, "默认必须关闭: {}", task.as_str());
+            assert_eq!(
+                task.jitter(&cfg),
+                10,
+                "默认应为 10 分钟错峰: {}",
+                task.as_str()
+            );
         }
 
-        // 键缺席 / null → 默认 0。
+        // 键缺席 / null → 默认 10。
         assert_eq!(
             schedule_from_value(&json!({}))
                 .unwrap()
                 .checkin_jitter_minutes,
-            0
+            10
         );
         assert_eq!(
             schedule_from_value(&json!({"checkin_jitter_minutes": null}))
+                .unwrap()
+                .checkin_jitter_minutes,
+            10
+        );
+        // 显式 0 仍表示关闭（老配置不被改写）。
+        assert_eq!(
+            schedule_from_value(&json!({"checkin_jitter_minutes": 0}))
                 .unwrap()
                 .checkin_jitter_minutes,
             0

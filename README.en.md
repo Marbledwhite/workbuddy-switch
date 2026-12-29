@@ -444,8 +444,12 @@ Full guide (what to work on, PR checklist, code conventions): **[CONTRIBUTING.en
 
 - [changexbc/workbuddy-switch](https://github.com/changexbc/workbuddy-switch) — for the WorkBuddy account data format and the multi-account switching approach.
 - [Sliverkiss/workbuddy2api](https://github.com/Sliverkiss/workbuddy2api) — for the idea of exposing model quota as an OpenAI-compatible service.
+- [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) community — upstream baseline and public discussions (#389 @zouanbing, #390 @Cooky0606, #366/#361/#351/#317).
+- [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel) (@yreidev) — for the ideas of a short-window 12153 circuit breaker, per-account connection pools and per-account scheduling jitter.
+- [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub) (@niyouqianma) — for UID-isolated connection pools, refresh lost-response replay protection (PR #277 @daviesjoin-afk) and device-token observations (issue #278 @9191god).
+- [ithtelab/workbuddy-manager](https://github.com/ithtelab/workbuddy-manager) (@ithtelab) — engineering details on token expiry and refresh handling.
 
-Each project follows its own license. This project is an independent implementation with no affiliation, partnership or endorsement relationship with them; all names and trademarks belong to their respective owners.
+Each project follows its own license (workbuddy2api-panel is AGPL-3.0). This project is an independent implementation inspired by public ideas without copying their source code, with no affiliation, partnership or endorsement relationship with them; all names and trademarks belong to their respective owners.
 
 ## Related projects
 

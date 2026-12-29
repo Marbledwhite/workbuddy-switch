@@ -3,6 +3,39 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.292057-owner-guard] — 2026-12-29
+
+登录态保全与防风控加固：短窗连续吊销止损熔断、账号独立出站连接池、刷新响应丢失防重放、后台任务错峰。
+
+### Added
+
+- **连续吊销止损熔断门**（`crates/buddy-switch-gateway/src/revocation_breaker.rs`）
+  - 短窗（默认 120 秒）内**不同账号**出现 ≥2 次吊销型鉴权失败（裸 401 / 12153 / 200 信封内鉴权失败）⇒ 熔断 120 秒。
+  - 熔断期间 LLM 对话请求在入口直接 `503 auth_circuit_open`（含 `Retry-After`），不发上游、不消耗任何账号；当前请求触发后立即停止换号并收敛为 503。
+  - 配置：`revocation_breaker_ms`（默认 `120000`，`0` = 关）、`revocation_breaker_window_ms`（默认 `120000`）、`revocation_breaker_threshold`（默认 `2`）。
+- **按账号隔离出站连接池**（`upstream.rs`）：新增 `ClientPoolConfig` 与 `UpstreamClient::with_isolated_pools`，每个 uid 独立 `reqwest::Client`（独立 TCP/TLS 连接池、`pool_max_idle_per_host = 6`）。
+- **刷新响应丢失防重放**（`refresh.rs`）：刷新请求传输层错误且形态为超时 / 连接重置 / EOF / 读失败时，记录该枚 refresh_token 指纹，30 分钟内不重放同一枚旧 rt（防 reuse detection → 12153）；换新令牌或重登立即解除。
+- **后台错峰**：会话心跳首轮按 uid 加 0–45 秒相位（`session_presence.rs`）；签到 / 旅行 / 活跃 / 保活默认抖动 10 分钟且按账号独立偏移（老配置显式 `0` 保持 `0`）。
+
+### Fixed
+
+- **测试隔离泄漏导致 WorkBuddy 桌面掉登录**：`HomeOverrideGuard` / 集成测试隔离守卫现在会临时清除宿主继承的 `WORKBUDDY_CONFIG_DIR`（drop 时恢复），防止 `cargo test` 把 `u-good` / 「好账号」夹具写进真实的 `~/.workbuddy/auth/workbuddy-desktop.info`；`account_strategy_envelope` 测试同步清理该变量。新增回归测试 `home_override_guard_neutralizes_ambient_workbuddy_config_dir`；定时排程结构单测显式关闭抖动，避免与默认 10 分钟错峰冲突。
+
+### 说明
+
+- 多客户端凭据持有者（官方客户端运行中不刷新 / 桌面独占守卫 / 客户端代次回捕）沿用已有实现（#313 / #335 / #390 方向），未重复改造。
+- device-token 评估结论：继续使用本机官方 `turing-sdk` 设备级令牌，按真实设备令牌使用，不按 uid 伪造/派生、不落盘。
+- 发布安装包为脱敏构建：仅打包程序本体、前端资源与运行时 DLL，不含开发机账号库、日志、配置或本机路径。
+
+### 致谢（设计思路借鉴，代码为本仓库独立重写）
+
+本次特性参考了社区公开项目与上游讨论的设计思路，**未复制其源码**；各项目遵循其自身许可（其中 workbuddy2api-panel 为 AGPL-3.0）：
+
+- [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) 上游与社区：#389 @zouanbing（网关换号冷却/错误归因/反风控错峰）、#390 @Cooky0606（统一多客户端凭据持有者）、#366 / #361 / #351 / #317 的公开分析。
+- [yreidev/workbuddy2api-panel](https://github.com/yreidev/workbuddy2api-panel)（@yreidev）：短窗 12153 熔断门、按账号独立连接池、按号签到错峰。
+- [niyouqianma/workbuddy2api-hub](https://github.com/niyouqianma/workbuddy2api-hub)（@niyouqianma）：按 UID 隔离连接池、刷新引擎区分「未发出 vs 响应丢失」；PR #277 @daviesjoin-afk、issue #278 @9191god。
+- [ithtelab/workbuddy-manager](https://github.com/ithtelab/workbuddy-manager)（@ithtelab）：有效期与刷新处理等工程细节参考。
+
 ## [v2026.12.272336-owner-guard-v2.3] — 2026-12-28
 
 公开版分发与自动更新补齐：安装包直接发布在本仓库 Release，应用内可一键升级到 Marbledwhite 加固版。

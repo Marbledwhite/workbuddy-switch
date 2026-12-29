@@ -50,6 +50,8 @@ pub mod proxy_kpi;
 pub mod qoder;
 /// 三平台网关对共享风控准入与持久化状态的接线。
 pub mod risk_controls;
+/// 短窗连续吊销止损熔断门（借鉴 workbuddy2api-panel 的 12153 熔断设计）。
+pub mod revocation_breaker;
 pub mod rng;
 pub mod routes;
 pub mod session_headers;

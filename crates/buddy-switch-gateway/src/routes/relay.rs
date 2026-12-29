@@ -415,6 +415,26 @@ pub async fn relay(
     state: &GatewayState,
     request: RelayRequest,
 ) -> Result<RelayOutcome, RelayFailure> {
+    // ★ 连续吊销止损熔断门（借鉴 workbuddy2api-panel）：
+    //   短窗内多个不同账号被上游作废（裸 401 / 12153）后，对话请求在**入口**就被挡住 ——
+    //   一次上游请求都不发，直接 503 + Retry-After，避免把剩余健康号挨个试死。
+    //   只拦 LLM 对话；Biz（签到 / 积分转发）不经过选号，不受影响。
+    if matches!(request.kind, RelayKind::Llm) {
+        let now = timeutil::now_ms();
+        let remain_ms = state.auth_circuit_remaining_ms(now);
+        if remain_ms > 0 {
+            let remain_secs = (remain_ms as u64).div_ceil(1000).max(1);
+            return Err(RelayFailure {
+                error: GatewayError::AuthCircuitOpen { remain_secs },
+                account: String::new(),
+                uid: String::new(),
+                upstream_message: String::new(),
+                sanitized: request.sanitized,
+                event: None,
+                fallback: None,
+            });
+        }
+    }
     // ★★ Key 配额判定必须在**降级循环之外**（2026-10-29 审查发现）。
     //
     // 改造前它在 `relay_once` 里 —— 而 `relay_once` 现在每跳都会跑一次，
@@ -1163,6 +1183,8 @@ async fn relay_once(
     // 同一模型在本轮**已经失败过几个账号**。达到 2 个即判定为模型级问题、停止换号
     // （方案 §9.4：继续把第 3 次重试撞在同一堵墙上只会烧配额）。
     let mut model_failures = 0usize;
+    // ★ 本轮是否刚触发连续吊销止损熔断：一旦触发立即停止换号并改回 503。
+    let mut auth_circuit_tripped = false;
 
     // ★ issue #76：本密钥的允许名单（`None` = 不限额）。
     //
@@ -1726,6 +1748,15 @@ async fn relay_once(
                             //   但只隔离当前这个号，其它账号照常可选（见 isolate_after_auth_rejection）。
                             let outcome =
                                 isolate_after_auth_rejection(request.region, &uid, &message, now_ms);
+                            // ★ 连续吊销止损熔断记账：裸 401 也算一次吊销信号
+                            //   （实测先出现 APISIX 401、随后才是 12153）。
+                            if status == 401 {
+                                let circuit =
+                                    state.note_auth_revocation(&uid, now_ms, "裸 401");
+                                if circuit.tripped {
+                                    auth_circuit_tripped = true;
+                                }
+                            }
                             buddy_switch_core::modules::runtime_log::warn(
                                 "wb-chat",
                                 format!(
@@ -1753,6 +1784,11 @@ async fn relay_once(
                             );
                             // 12153 / Offline user session：同样落「会话已失效」标记（单号隔离 + 卡片标识）。
                             account::mark_session_revoked_by_uid_for(request.region, &uid, now_ms);
+                            // ★ 连续吊销止损熔断记账：12153 是明确的作废信号。
+                            let circuit = state.note_auth_revocation(&uid, now_ms, "12153 会话失效");
+                            if circuit.tripped {
+                                auth_circuit_tripped = true;
+                            }
                         }
                         UpstreamEvent::SoftRate {
                             reset_at_ms,
@@ -1820,6 +1856,25 @@ async fn relay_once(
                     event: Some(event.clone()),
                     fallback: None,
                 });
+
+                // ★ 连续吊销熔断刚被触发：**本轮立即停止换号**，改为 503 + Retry-After 返回，
+                //   不再让下一个账号去撞同一堵墙（否则止损门形同虚设）。
+                if auth_circuit_tripped {
+                    let remain_ms = state
+                        .auth_circuit_remaining_ms(timeutil::now_ms())
+                        .max(1);
+                    let remain_secs = (remain_ms as u64).div_ceil(1000).max(1);
+                    last = Some(RelayFailure {
+                        error: GatewayError::AuthCircuitOpen { remain_secs },
+                        account: String::new(),
+                        uid: String::new(),
+                        upstream_message: String::new(),
+                        sanitized: false,
+                        event: None,
+                        fallback: None,
+                    });
+                    break;
+                }
 
                 // 账号已禁用 → 重试无意义。
                 if disabled {
@@ -2077,6 +2132,8 @@ pub async fn note_envelope_failure(
             );
             // ★ 本地补丁（owner）：200 信封里的裸 401/403 同样走单号处置（与 HTTP 非 2xx 路径一致）。
             let outcome = isolate_after_auth_rejection(region, uid, &describe_event(event), now_ms);
+            // ★ 连续吊销止损熔断记账：信封内 401/403 同样是吊销信号。
+            let _ = state.note_auth_revocation(uid, now_ms, "信封内 401/403");
             buddy_switch_core::modules::runtime_log::warn(
                 "wb-chat",
                 format!(
@@ -2105,6 +2162,8 @@ pub async fn note_envelope_failure(
             );
             // 12153 / Offline user session：同样落「会话已失效」标记（单号隔离 + 卡片标识）。
             account::mark_session_revoked_by_uid_for(region, uid, now_ms);
+            // ★ 连续吊销止损熔断记账：信封内 12153 会话失效。
+            let _ = state.note_auth_revocation(uid, now_ms, "信封内 12153 会话失效");
         }
         UpstreamEvent::SoftRate {
             reset_at_ms,
