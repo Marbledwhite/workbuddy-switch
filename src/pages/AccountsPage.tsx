@@ -24,6 +24,8 @@ import { type AccountColumn } from "@/components/account-table";
 import { type ToolbarOption } from "@/components/account-toolbar";
 import { AddAccountDrawer, type AddAccountWay } from "@/components/add-account-drawer";
 import { AccountDetailDrawer, type DetailActions, type DetailCheckinHistoryRow, type DetailPack, type DetailProgramBadge, type DetailSection, type DetailStat, type DetailSwitchTarget } from "@/components/account-detail-drawer";
+import { AccountLimitBadge } from "@/components/account-limit-badge";
+import { useClientLimits } from "@/lib/use-client-limits";
 import { ClientLimitsCard } from "@/components/client-limits-card";
 import { DemoAction } from "@/components/demo-action";
 import { ScopeChip, scopeLabel } from "@/components/scope-chip";
@@ -270,6 +272,11 @@ export default function AccountsPage() {
 
 /** 单个版本的完整账号管理区块（账号卡片、签到开关、积分、刷新等）。 */
 function RegionPanel({ region }: { region: Region }) {
+  const ledger = useClientLimits(region);
+  function limitBadge(account: AccountMeta) {
+    return <AccountLimitBadge entries={account.uid ? ledger.byUid.get(account.uid) : undefined} />;
+  }
+
   const accounts = useAccountsStore((s) => (region === "cn" ? s.accounts : s.global.accounts));
   const status = useAccountsStore((s) => (region === "cn" ? s.status : s.global.status));
   const loading = useAccountsStore((s) => (region === "cn" ? s.loading : s.global.loading));
@@ -1858,6 +1865,7 @@ function RegionPanel({ region }: { region: Region }) {
     const travel = travelMap[account.id];
     return (
       <div className="flex flex-wrap items-center gap-1">
+        {limitBadge(account)}
         {account.desktopGuard && (
           <Badge
             variant="warning"
@@ -2705,6 +2713,7 @@ function RegionPanel({ region }: { region: Region }) {
                             <AccountCard
                               key={a.id}
                               account={a}
+                              limitBadge={limitBadge(a)}
                               onDelete={onDelete}
                               onSwitch={setSwitchAccount}
                               onCheckin={onCheckin}
@@ -2769,7 +2778,7 @@ function RegionPanel({ region }: { region: Region }) {
            与账号强相关、无需切页；与网关无关，故不放「API 服务」页（PRD S4「挂载位置已定」）。 */
         footer={
           <section className="mt-7 min-w-0">
-            <ClientLimitsCard region={region} />
+            <ClientLimitsCard region={region} ledger={ledger} />
           </section>
         }
       />
@@ -3006,17 +3015,20 @@ function RegionPanel({ region }: { region: Region }) {
               <ExtensionSessionCopy
                 client={restartConfirm.client === "ide" ? "codebuddy-ide" : "vscode"}
                 sourceUid={extensionSwitchSourceUid}
+                codebuddyCnAccountId={restartConfirm.client === "ide" ? extensionSwitchSource ?? undefined : undefined}
                 selected={extensionCopies}
                 onChange={setExtensionCopies}
               />
             ) : null}
-            <LinkedSessions
-              client={restartConfirm.client === "ide" ? "codebuddyIde" : "vscodeExt"}
-              accountId={restartConfirm.account.id}
-              region={region}
-              selected={extensionSelections}
-              onChange={setExtensionSelections}
-            />
+            {restartConfirm.client === "vscode" ? (
+              <LinkedSessions
+                client="vscodeExt"
+                accountId={restartConfirm.account.id}
+                region={region}
+                selected={extensionSelections}
+                onChange={setExtensionSelections}
+              />
+            ) : null}
             {extensionCopies.length === 0 && extensionSelections.length === 0 ? (
               <p role="status" className="rounded-md border border-dashed px-3 py-2 text-xs text-muted-foreground">
                 {t("sessions.switchLinks.nothingSelected")}

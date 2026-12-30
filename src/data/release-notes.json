@@ -1,22 +1,142 @@
 {
-  "version": "2026.12.272336",
-  "publishedAt": "2026-12-27T23:36:00+08:00",
+  "version": "2026.12.301751",
+  "publishedAt": "2026-12-30T17:51:00+08:00",
   "sections": [
     {
       "title": "问题修复",
       "items": [
-        "会话复制备份的「清除缓存」分类与自动保留补齐两个备份根（#349 跟进）：session_backups 分类（扫描统计 + 手动清除）此前漏了 backups/codebuddy-ide-sessions 与 backups/duplicate-replicas，prune_session_backup_dirs 的裁剪根列表漏了 duplicate-replicas（合并重复副本时的整目录备份根）—— 手动清「会话复制备份」清不到这两根，合并清理后的备份也会换一种方式无限堆积。现两处清单与根列表对齐：duplicate-replicas 按 UTC 戳目录名只保留最新 10 份（SESSION_BACKUP_KEEP），两类备份一并计入「会话复制备份」并可一键清除。"
+        "外部平台账号页刷新余额后停用账号开关被误显示为启用（#396）：在豆包 / Loomy / 小浣熊账号页把账号开关切为「停用」后，点击任意账号的「重新查询该账号余额」，其他已停用账号会暂时显示回开启状态（落库数据仍是停用）。",
+        "后端 refresh_provider 三个返回分支补齐 enabled 与 autoCheckin，并与账号列表行字段对齐：成功时显式返回 error: null，同时补充 upstreamCode / failureAt / lastRequestId / verificationRestored；",
+        "前端 onRefreshAccount 改为按 id 合并刷新结果（mergeRefreshedAccounts），保留本地已有治理字段，只覆盖刷新接口返回的字段；账号刷新成功恢复时还会正确清掉旧的错误文案与失败诊断，不再残留「需关注」标记；",
+        "新增前端合并单测（残缺响应不弹回启用、显式 enabled 可更新、成功刷新清掉旧错误与失败诊断），同步更新 minimax_refresh_is_skipped_without_setting_error 单测断言刷新行字段。"
       ]
     },
     {
       "title": "验证",
       "items": [
-        "PR #368 的 pr-check 全部通过（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows）。",
-        "回归测试：clear_session_backups_only_removes_that_category 覆盖 codebuddy-ide-sessions / duplicate-replicas 的清除与 freedBytes；prune_session_backup_dirs_keeps_newest_and_zero_is_noop 覆盖 duplicate-replicas 12 留 10 删 2。"
+        "PR #396 补充提交后 5 项 CI 全绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；",
+        "本地回归：cargo fmt --all -- --check 通过；buddy-switch-core 的 external_credits 单测 23 passed；vitest external-refresh-merge 3 passed；tsc --noEmit 通过。"
       ]
     }
   ],
   "history": [
+    {
+      "version": "2026.12.301556",
+      "publishedAt": "2026-12-30T15:56:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "Codex 流式响应「进度消息提前结束」自动续接（#393）：Codex 客户端在流式对话里经常只输出一句「继续核对 / 稍后重跑」之类的进度说明就结束当前回合，实际工具调用没有发生。现在对符合条件的 Responses 流式请求（模型名含 kimi、带工具、tool_choice 为 auto/未指定、无自定义文本格式，且请求来自 Codex）：",
+            "在允许的模式下为请求补充一次「下一步直接给工具调用」的提示，并在流结束时校验完整性；",
+            "当流只输出进度文本、没有给出完整且未执行过的工具调用时，自动追加一次上游推理（至多一次），把真正的下一步工具调用接回同一回合；第二轮失败则回落原正文；",
+            "对截断/异常终止的流输出 response.incomplete 等明确终态，不再伪装正常完成；",
+            "默认开启，可用环境变量 BUDDY_SWITCH_CODEX_CONTINUATION=prompt|off 关闭自动追加或整体关闭。覆盖 WorkBuddy / 统一网关的 Responses 路由与小浣熊外部网关通道。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "多客户端凭据持有者统一（#313 等，#390）：把散落在 WorkBuddy 桌面端、CodeBuddy IDE（CN / 国际版）、VS Code CodeBuddy 扩展、JetBrains 插件、CodeBuddy CLI（文件认证与 settings.json env 桥接）的凭据回捕、写回与运行探测统一到「持有者层」：",
+            "刷新 / 切换 / 写入客户端前统一观测各持有者当前代次：同 uid 有更新代次则回捕并广播其它持有者，任一持有者在线且登录同一账号则本轮跳过 refresh_token 轮换；",
+            "写回失败时清理对应持有者旧会话，避免旧 refresh_token 残留再次触发 12153 整族吊销；",
+            "Windows 下通过 node.exe 命令行识别真实 CodeBuddy CLI 进程；授权登录窗 label 加入时间戳，重启后不再复用旧 WebView profile / Cookie；",
+            "同步修正 rustfmt 与 macOS / Linux 非测试构建的 dead_code 告警。",
+            "Loomy 每日签到对齐官方接口并加入反风控错峰（#389）：",
+            "签到改走官方客户端同源的 workspace 接口（points-summary 查状态、points/daily-check-in 领取），只有返回 claimed 才算成功；HTTP 409 滑块验证如实标记失败并把账号标为 needs_verification，不再把首登接口的 alreadyProcessed 误当签到成功；",
+            "定时签到到点后随机延迟开始、账号随机排序，并按 6~9 分钟随机间隔逐个错峰执行；每分钟按官方状态对账，纠正本地误标；手动签到/重试立即执行；",
+            "余额口径改为「永久积分 + 今日签到剩余」，签到成功后立即刷新账号余额。",
+            "Loomy / 小浣熊网关换号冷却与错误归因（#389）：",
+            "401/403 写入持久 needs_login 并跳过选号；402 额度不足冷却 2 小时、429 限流 15s 起指数退避（封顶 120s）、5xx / 连接失败冷却 10s（仅内存冷却，不污染持久状态）；",
+            "429 先在原账号退避 800ms 重试一次再换号；全部可路由账号都在冷却时兜底放行，不再返回 503；单请求换号设 25s 软预算；",
+            "全失败时按 429 > 5xx/网络失败 > 402 > 401/403 选择最终透传的错误，不再被无额度账号的 402 掩盖真实原因；",
+            "请求账本记录每次上游尝试 attempts，请求日志表格展示切号链（尝试 2 次：402→200），响应头附 x-buddy-attempts，运行日志记录每次换号（不输出 token）。",
+            "最后一把启用中的 API Key 吊销改为二次确认（#392）：WorkBuddy、Trae、Qoder 与统一网关在吊销「最后一把启用中的 Key」时弹出二次确认；确认状态 confirmed 前后端贯通（桌面命令与 Web API 同步），未确认时后端仍拒绝吊销，避免误操作把全部客户端一起锁死。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "4 个 PR 合并前各 head 的 CI 门禁均为绿（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows、PR summary）；合并后 main（acbcbf7a）push 的 pr-check 5 项全绿。",
+            "本地回归：cargo test -p buddy-switch-gateway --lib（#389 + #393 合并后，-D warnings）1139 passed / 0 failed / 2 ignored；#393 独立运行 codex_continuation 12 passed、gateway lib 1132 passed。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2026.12.291158",
+      "publishedAt": "2026-12-29T11:58:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "备份导入不再被损坏账号库永久阻塞（#383）：当本地账号库文件损坏或不是可解析的明文 JSON（例如非 UTF-8 / 非法 JSON / 旧版或未知加密封装 BSWL）时，此前 import_backup 会被 WorkBuddy / Trae / Qoder 的「拒绝覆盖损坏账号库」保护挡住，导致 qoder-cn、trae-cn、wb-cn、wb-global 等分区一直导入失败。现导入写账号前会先检查对应账号库：不可解析时把原文完整另存为 backups/accounts-corrupt-<scope>-<UTC>-<uuid>.bak 并从原路径移走，再继续按空库合并写出导入的账号；导入结果新增 quarantinedStores 记录隔离路径。预览仍保持只读，不触碰本地文件。",
+            "WorkBuddy 关联预览 / 已关联复制性能优化（#381）：",
+            "预览遍历组前一次性按库批量查询来源/目标成员会话行（PreviewRowIndex），去掉每组 5 次 SQLite 打开（178 组 890 次 → 每库 1 次）；",
+            "预览正文摘要按 (path, session_id) + size/mtime 进程内缓存（不保留正文，仅用于预览/判定），normalize_jsonl 改用 IgnoredAny 校验并避免无 sessionId 行的字符串替换分配；",
+            "基线文件按 size/mtime 缓存（保存基线时主动失效）；预览凭据改为开头统一裁剪、循环内不重复扫目录；",
+            "copy_one_session 已关联快路径先解析关联，命中有效 AlreadyLinked 后不再读源正文 / 逐行解析；整批复用关联表与会话行归属缓存。同步路径批量化和新会话逐会话备份仍留待后续。",
+            "豆包签到失败后同一天卡在只读复查（#382）：此前签到失败（inactive / ineligible / unavailable 等）仍保留 claimedToday=true，再点「签到」会一直走只读 recheck，不会重新打开活动页。现 apply_outcome 仅在 claimed/done/pending 时保留 claimedToday=true，其它明确结果复位；只读复查门只对 submitting/pending 生效，前端对 inactive/ineligible/unavailable 也展示「重试」并发送 manualRetry。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "PR #383 / #384 / #385 合并前 Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust check on Windows 均通过；#384 含 macOS core tests 全绿（#385 合并时 macOS 仍在平台队列）。",
+            "回归测试：backup:: 53 passed、backup_sections:: 5 passed（含损坏账号库隔离恢复用例）；linked_workbuddy 116 passed、session_link 57 passed、session_groups 29 passed、vscode_session_sync 19 passed、switch:: 23 passed；external_doubao_checkin 8 passed。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2026.12.290929",
+      "publishedAt": "2026-12-29T09:29:00+08:00",
+      "sections": [
+        {
+          "title": "新功能",
+          "items": [
+            "聚合账号页支持商汤小浣熊（#372）：聚合账号页新增商汤小浣熊平台入口与展示，补齐对应平台模型与账号信息的解析，复用现有聚合页的账号卡片、用量与状态展示。",
+            "CodeBuddy CN 会话复制与工作区可见性（#373）：支持国内版 CodeBuddy 会话复制并在新工作区可见；同步入口在关闭 IDE 前显式校验，避免旧断言与静默失败。",
+            "CodeBuddy 客户端限流信息修复（#374）：修正 CodeBuddy 限流信息未能正确进入客户端限流列表的问题，补齐限流窗口解析与合并逻辑。"
+          ]
+        },
+        {
+          "title": "问题修复",
+          "items": [
+            "Trae CN agent v3 403 access_rejected（#367 / #378，PR #379）：Trae CN 2026-12-26 起校验 available_tool_list 数量（0–9 项返回 403 4011 access_rejected [U002]）。现按 dsh-connect-trae 4.20.2 的 schema 发送字符串数组：真实工具发 client_<name>，不足 16 项用 __trae_client_tool_slot_<index> 占位补齐；响应侧过滤占位前缀名，tool_choice = none 时同样保留 16 项占位。",
+            "WorkBuddy 会话切号复制补齐 space 并归一 cwd（#375 部分，PR #380）：linked_workbuddy::insert_session_copy 复制会话时不再照抄源账号 space_id，改为在目标账号下按 cwd 复用/补建 spaces + space_folders，并把 cwd 统一为 / 分隔，修复切换后后台有记录但侧栏不显示/空间分裂的问题；内容判重、空壳跳过、列表折叠与重复副本合并仍留在 #375 跟进。",
+            "定时任务抖动加入设备盐并细化到毫秒（#308，PR #377）：调度器按设备盐生成毫秒级抖动，避免多设备/多任务在同一时刻集中触发。",
+            "更新弹窗页头拆分为三行（#284，PR #376）：标题改为「发现新版本」，下方分行展示现版本与大小、新版本与发布时间，长版本号不再撑破页头；同步 zh/en 文案、原型与行为断言。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "PR #374 / #373 / #372 合并前 CI 全部通过；PR #376 / #377 / #379 / #380 合并前 Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust check on Windows 均通过（macOS runner 仅为平台队列延迟）。",
+            "回归测试：client_limits 36 passed、client-limits.test.ts 3 passed；codebuddy_ide_session 21 passed、codebuddy_cn_session 11 passed、session_groups 29 passed；schedule 44 passed、scheduler 7 passed；agent_v3 13 passed；linked_workbuddy 116 passed；verify-aggregate.cjs 28 passed、verify-behaviors.cjs 175 passed。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "2026.12.272336",
+      "publishedAt": "2026-12-27T23:36:00+08:00",
+      "sections": [
+        {
+          "title": "问题修复",
+          "items": [
+            "会话复制备份的「清除缓存」分类与自动保留补齐两个备份根（#349 跟进）：session_backups 分类（扫描统计 + 手动清除）此前漏了 backups/codebuddy-ide-sessions 与 backups/duplicate-replicas，prune_session_backup_dirs 的裁剪根列表漏了 duplicate-replicas（合并重复副本时的整目录备份根）—— 手动清「会话复制备份」清不到这两根，合并清理后的备份也会换一种方式无限堆积。现两处清单与根列表对齐：duplicate-replicas 按 UTC 戳目录名只保留最新 10 份（SESSION_BACKUP_KEEP），两类备份一并计入「会话复制备份」并可一键清除。"
+          ]
+        },
+        {
+          "title": "验证",
+          "items": [
+            "PR #368 的 pr-check 全部通过（Frontend typecheck + contract checks、Rust fmt / clippy / test、Rust tests on macOS (core)、Rust check on Windows）。",
+            "回归测试：clear_session_backups_only_removes_that_category 覆盖 codebuddy-ide-sessions / duplicate-replicas 的清除与 freedBytes；prune_session_backup_dirs_keeps_newest_and_zero_is_noop 覆盖 duplicate-replicas 12 留 10 删 2。"
+          ]
+        }
+      ]
+    },
     {
       "version": "2026.12.261518",
       "publishedAt": "2026-12-26T15:18:00+08:00",

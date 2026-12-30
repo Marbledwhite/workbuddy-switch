@@ -75,11 +75,20 @@ issue #349 记录的膨胀事故：同一逻辑对话在单账号内被复制出
 
 `cache` 的 `session_backups` 分类目标（扫描统计 + 手动清除）与裁剪根列表对齐：补齐 `codebuddy-ide-sessions` 与 `duplicate-replicas`（此前漏在类别清单外，用户手动清「会话复制备份」时清不到）。
 
+## P0-6 WorkBuddy 关联预览 / 复制性能优化（#381）
+
+- **预览会话行批量预加载**：`linked_workbuddy::PreviewRowIndex` 在遍历组前按 `workbuddy.db` 一次性批量 `SELECT ... WHERE id IN (...)` 读取 `title/custom_title/cwd/user_id/status/deleted_at`，去掉每组 5 次 `open_db`（178 组 890 次 → 每库 1 次）。
+- **正文摘要进程内缓存**：`session_link::read_content_snapshot_digest_cached` 按 `(path, session_id) + size/mtime` 缓存 `full_digest + normalized`（不保留正文文本，**仅预览/判定可用**）；文件未变时二次预览不再读全文逐行解析；`normalize_jsonl` 改为 `serde::de::IgnoredAny` 做逐行 JSON 校验、无 sessionId 行免分配替换。
+- **基线缓存**：`load_baseline` 按路径 + `size/mtime` 缓存解析结果，`save_baseline` 主动失效；预览反复读 500+ 基线文件不再重复解析。
+- **预览凭据批量写入**：一次预览开始前统一 `prune_preview_tokens(KEEP - 本批组数)`，循环内走 `save_preview_token_unpruned`，避免每组扫目录裁剪。
+- **已关联复制快路径**：`copy_one_session` 先判源正文存在 + 解析目标关联（`resolve_target` 复用整批 `store_cache`、会话行归属 `row_owner_cache`、目标正文摘要缓存），命中有效 `AlreadyLinked` 时不读源正文 / 不逐行解析；只有真正新建副本才清空 store 缓存重新加载并走完整复制事务。
+
 ## P1 遗留项（未落地，按需排期）
 
 - **P1-6 关联优先替代物理复制**：复制时优先建关联（组 + 对称基线），只有目标确实要继续该对话（或用户显式要求离线可用）才 materialize 副本；后续更新走 `fast_forward` 追加，不再复制拷贝。`AlwaysNew`（VS Code 插件）接同一套判重 / 幂等策略。
 - **P1-7 现有膨胀清理向导 / 诊断**：后端合并命令已具备清理能力，尚缺前端向导与「可释放空间估算」展示；本机 77.3 GiB 现场需经该向导收敛到单份。
 - **P1-8 WorkBuddy 侧同款收敛**：复制前按 `originCid`（已有 #147）+ 内容摘要判重；`sessions` 表同 origin 多副本折叠展示 / 一键合并。
+  已先行落地（2026-12-29，#375 部分）：`linked_workbuddy::insert_session_copy` 复制时把 `cwd` 统一为 `/` 分隔，并在目标账号下按 cwd 复用/补建 `spaces` + `space_folders`（`session::ensure_target_space`），`space_id` 改写为目标账号的 space，补不出时置 NULL；内容判重、空壳跳过、列表折叠与合并入口仍待做。
 
 ## 回归防线
 

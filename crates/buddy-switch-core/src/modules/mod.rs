@@ -34,11 +34,14 @@ pub mod client_settings;
 pub mod codebuddy_cli;
 // issue #86：CodeBuddy IDE 长期记忆（`~/.codebuddy/memery/`）的合并 —— **认清结构才写**。
 pub mod codebuddy_cn_ide;
+// CodeBuddy 国内版桌面客户端（WorkBuddy Code CN）的会话列表 / 复制 / 关联登记（`~/.codebuddy`）。
+pub mod codebuddy_cn_session;
 pub mod codebuddy_memory;
 // P9 · 桌面悬浮窗的**只读**数据模型 + provider（跨来源的会话 / 任务状态）。
 pub mod companion;
 pub mod config;
 pub mod connector;
+pub mod credential_holders;
 // Q1 · 诊断包导出（只读、复用备份的凭据剥离键集；不含会话正文与路径）。
 pub mod desktop_guard;
 /// `X-Device-Token`（Turing Shield SDK）：复用本机 WorkBuddy 的 native SDK 取设备风控令牌。

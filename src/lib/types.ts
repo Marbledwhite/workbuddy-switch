@@ -1195,11 +1195,13 @@ export interface SessionReplicaPreviewResponse {
 /**
  * 一条「客户端限流台账」条目（账号 × 模型 × 恢复时刻）。
  *
- * 数据源是**客户端自身落盘的三张只读表** join（见 core `client_limits.rs`）；
+ * 数据源是客户端会话日志与只读元数据（见 core `client_limits.rs`）；
  * `account` / `model` 为 `null` 表示 **join 失败**（未知账号 / 未知模型）——
  * 该条**不会**被丢弃，由界面渲染「未知」。
  */
 export interface ClientLimitEntry {
+  /** 旧版台账缺省为 WorkBuddy。 */
+  source?: "workbuddy" | "codebuddy";
   /** 账号昵称（join 失败为 null）。 */
   account: string | null;
   /** 原始 `user_id`（= 云端 uid），便于排障。 */
@@ -3065,6 +3067,11 @@ export interface ImportSummary {
    * 即可「只重试失败项」。未知 scope（键名非法）**不在**此列——重试必然再失败。
    */
   retryableScopes?: string[];
+  /**
+   * 本地账号库损坏/不可解析时的隔离记录（原文另存到 `backups/accounts-corrupt-*` 后，
+   * 按空库重建并继续导入）。正常导入时为空数组。
+   */
+  quarantinedStores?: { scope: string; path: string }[];
   /** 导入前强制快照的路径（D18；可「从自动备份恢复」）。 */
   snapshotPath: string;
 }

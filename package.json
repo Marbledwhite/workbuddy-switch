@@ -2,7 +2,7 @@
   "name": "buddy-switch-rust",
   "private": true,
   "license": "PolyForm-Noncommercial-1.0.0",
-  "version": "2026.12.292342",
+  "version": "2026.12.301751",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -27,7 +27,7 @@
     "build:fast": "vite build",
     "build:demo": "tsc && node scripts/check-pages-base.cjs && node scripts/run-with-env.mjs VITE_DEMO_MODE=1 VITE_PAGES_DEMO=1 -- vite build --outDir dist-demo",
     "preview": "vite preview",
-    "test:unit": "vitest run && node --test scripts/version-stamp.test.mjs",
+    "test:unit": "node scripts/run-vitest.mjs run && node --test scripts/version-stamp.test.mjs",
     "tauri": "tauri",
     "icons": "node scripts/gen-icons.mjs",
     "version:stamp": "sh scripts/stamp-version.sh",

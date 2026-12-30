@@ -2050,9 +2050,8 @@ export function syncExtSession(
 /**
  * 客户端限流台账（**只读**观测）：账号 × 模型 × 恢复时刻。
  *
- * 从客户端自身落盘的三张只读表 join 得出 —— **不依赖网关、不代理客户端流量**：
- * ① `projects` 下递归的 `.jsonl`（限流错误本体）② `workbuddy.db` sessions（model + user_id，**只读**）
- * ③ 账号库（uid → nickname）。详见 core `client_limits.rs`。
+ * 只读汇总 WorkBuddy 和国内版 CodeBuddy 的 projects 日志、会话库与账号库。
+ * 模型归属及恢复判据见 core `client_limits.rs`。不触发网关探测。
  *
  * @param sinceDays `0` = 全量扫描；缺省 = 近 7 天（有界扫描，PRD R10）。
  */
@@ -2568,6 +2567,7 @@ export interface ExternalCheckinSnapshot {
   scheduler: {
     enabled: boolean;
     time: string;
+    jitterMaxMinutes?: number;
     nextAt: number | null;
     lastRunAt: number | null;
   };
@@ -2597,8 +2597,14 @@ export function saveExternalCheckinSchedule(
   provider: ExternalCreditProvider,
   enabled: boolean,
   time?: string,
+  jitterMaxMinutes?: number,
 ): Promise<ExternalCheckinSnapshot> {
-  return call("set_external_checkin_schedule", { provider, enabled, ...(time ? { time } : {}) });
+  return call("set_external_checkin_schedule", {
+    provider,
+    enabled,
+    ...(time ? { time } : {}),
+    ...(jitterMaxMinutes != null ? { jitterMaxMinutes } : {}),
+  });
 }
 
 /** @deprecated 使用 `getExternalCheckinStatus("doubao")`。 */
@@ -3243,8 +3249,8 @@ export function createApiKey(
   return call("create_api_key", { name, region, customKey: customKey ?? null });
 }
 
-export function revokeApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_api_key", { id });
+export function revokeApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_api_key", { id, confirmed });
 }
 
 /**
@@ -3456,8 +3462,8 @@ export function createUnifiedApiKey(
   });
 }
 
-export function revokeUnifiedApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_unified_api_key", { id });
+export function revokeUnifiedApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_unified_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：统一网关 —— 用户选「保存到本软件」后落盘明文。 */
@@ -4800,8 +4806,8 @@ export function createTraeApiKey(
 }
 
 /** 吊销 API Key（置 `revokedAt`，不物理删除）。 */
-export function revokeTraeApiKey(id: string): Promise<{ ok: boolean }> {
-  return call("revoke_trae_api_key", { id });
+export function revokeTraeApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call("revoke_trae_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：Trae —— 用户选「保存到本软件」后落盘明文。 */
@@ -5565,8 +5571,8 @@ export function createQoderApiKey(
 }
 
 /** 吊销 Key（置 `revokedAt`；可逆）。 */
-export function revokeQoderApiKey(id: string): Promise<{ ok: boolean }> {
-  return call<{ ok: boolean }>("revoke_qoder_api_key", { id });
+export function revokeQoderApiKey(id: string, confirmed = false): Promise<{ ok: boolean }> {
+  return call<{ ok: boolean }>("revoke_qoder_api_key", { id, confirmed });
 }
 
 /** ★ 2026-11-04：Qoder —— 用户选「保存到本软件」后落盘明文。 */

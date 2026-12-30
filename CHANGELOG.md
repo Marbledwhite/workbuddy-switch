@@ -3,6 +3,29 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.301751-owner-guard] — 2026-12-31
+
+上游基线同步到 NextAgentX `v2026.12.301751`（合入 54 个上游提交），并保留/适配桌面独占守卫 V2 与网关加固。
+
+### Added
+
+- **统一多客户端凭据持有者（上游 PR #390）**：`credential_holders` 统一层覆盖 WorkBuddy 桌面端、CodeBuddy IDE（国内/国际）、VS Code 扩展、JetBrains 插件、CodeBuddy CLI（文件/env）；刷新前统一观测与回捕、轮换后广播所有同 uid 持有者；刷新链路加入跨进程文件锁并在锁内重读最新代次；同账号持有者正在运行时本轮跳过轮换。
+- **Codex 进度消息自动补救推理**：`BUDDY_SWITCH_CODEX_CONTINUATION=auto|prompt|off`，流式响应仅有进度承诺而无工具调用时追加一次推理（工具声明/参数校验、同轮同参去重、`write_stdin` 只读轮询限制）。
+- **外部平台与聚合账号**：Loomy 每日签到对齐官方 workspace 接口并支持随机延迟/洗牌/错峰；豆包签到失败当天可重试；小浣熊接入官方当日积分消耗；聚合账号页新增商汤小浣熊；外部平台网关限流换号与错误归因优化（PR #389）。
+
+### Fixed
+
+- **外部平台刷新**：刷新余额后停用账号开关被误显示为启用（PR #396）；刷新接口补齐 `error` 与诊断字段，避免合并后残留旧状态。
+- **WorkBuddy / CodeBuddy 会话**：关联预览批量查行与摘要缓存（#381）；复制补齐目标账号 space 并归一 cwd（#375）；支持 CodeBuddy CN 会话复制；CodeBuddy 限流信息显示在客户端限流列表。
+- **其它**：定时任务抖动加入设备盐并细化到毫秒（#308）；备份导入隔离损坏账号库（#383）；最后一把 API Key 二次确认；Trae agent v3 `available_tool_list` 固定 16 项（#367）；更新弹窗页头拆分（#284）。
+- **V2 守卫适配**：保留桌面独占守卫（冻结/离线回写/网关桌面保留/切换钩子）与网关加固（吊销熔断、按 uid 连接池、刷新响应丢失防重放、心跳新鲜跳过保活、每账号 CN 指纹与错峰积分、设备令牌）；刷新链路同时保留 `should_block_refresh`、`handoff_pending` 对齐校验与桌面回写，并与上游 `credential_holders` 统一层合并。
+- **测试**：修正脱敏手机号测试期望（`13800138000 → 138****8000`、`13900139000 → 139****9000`），与实现一致。
+
+### 说明
+
+- DSH 的 `dsh-connect-workbuddy` 插件是独立进程与独立凭据库，不在 BS 桌面守卫控制范围内；同时使用请使用不同账号，并各自遵守对应工具的只读/冻结说明。
+- 发布安装包为脱敏构建：仅打包程序本体、前端资源、运行时 DLL 与更新清单，不含开发机账号数据、凭据、日志、配置或本机路径。
+
 ## [v2026.12.292342-owner-guard] — 2026-12-29
 
 网关账号池默认保留 WorkBuddy 桌面当前账号：客户端离线也不参与路由，号池明确显示「桌面保留」。

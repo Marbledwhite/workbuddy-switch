@@ -51,6 +51,12 @@ WorkBuddy 桌面端与 BuddySwitch（BS）若同时持有**同一账号**的 ref
 客户端在线时**直接冻结**（不依赖「刷新后补救」）、离线标记与回写、前端事件刷新。
 两套机制互补；升级上游时不要删掉任一侧。
 
+上游 PR #390（v2026.12.301751 起）新增 `credential_holders` 统一凭据持有者层与跨进程刷新锁：
+观测/回捕/广播覆盖 WorkBuddy 桌面端、CodeBuddy IDE（国内/国际）、VS Code 扩展、JetBrains 插件、
+CodeBuddy CLI；同账号持有者正在运行时本轮跳过轮换。本分支保留该层，并继续在刷新入口保留
+`should_block_refresh`、解冻首轮 `handoff_pending` 对齐校验、刷新响应丢失防重放与桌面回写；
+回捕到更新代次时同步清除 `handoff_pending`。升级时两套机制都要保留。
+
 ## 上游同步（NextAgentX）
 
 ```bash

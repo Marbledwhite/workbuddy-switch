@@ -196,6 +196,8 @@ pub fn switch_account_cross_with_sync(
     // 桌面独占守卫：切换前先对账一次，把桌面端当前账号的最新 token 镜像进账号库。
     crate::modules::desktop_guard::reconcile_region(region);
     let target_uid = account::get_str(&acc, "uid").unwrap_or_default();
+    // 方案 A：写入客户端前先回捕目标账号的最新代次；客户端持有不可读新代时拒绝覆盖。
+    let acc = crate::modules::credential_holders::reconcile_and_persist_if_needed(region, &acc)?;
     if acc.get("needs_relogin").and_then(Value::as_bool) == Some(true) {
         return Err(
             "该账号的 refresh_token 已被服务端吊销，自动续期无法恢复，请重新登录或使用『从客户端导入』覆盖"
@@ -272,6 +274,7 @@ pub fn switch_account_cross_with_sync(
         let _ = crate::modules::desktop_guard::reconcile_region(region);
         return Err(error);
     }
+    let _ = crate::modules::credential_holders::broadcast_generation(region, &acc);
     // ★ 记录「最近使用」：切换即代表该账号被**实际使用**（时间戳口径与账号库既有
     // `createdAt` / `refreshedAt` 一致）。写入失败**不阻断**切换 —— 认证文件已写好、
     // 账号已被用上，一条本地记账失败不该把整个切换判为失败（故忽略错误，不 `?`）。
@@ -339,8 +342,11 @@ pub(crate) fn capture_client_login_into_store(
         // 客户端登录的是另一个账号 —— 不碰账号库。
         return Ok(None);
     }
-    account::save_collected_account_for(region, current)
+    let saved = account::save_client_captured_account_for(region, current)
         .map_err(|error| format!("写入账号库失败：{error}"))?;
+    // 除 WorkBuddy auth 文件之外，其它持有者（CLI 文件 / IDE / VS Code / JetBrains）
+    // 可能持有同一 uid 的更新代次；切走前一并回捕最新代。
+    let _ = crate::modules::credential_holders::reconcile_and_persist_if_needed(region, &saved);
     Ok(Some(captured_uid))
 }
 

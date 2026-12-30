@@ -34,6 +34,8 @@ use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -42,6 +44,7 @@ use crate::modules::auth_file;
 use crate::modules::config::{now_ms, store_dir};
 use crate::modules::process;
 use crate::modules::region::{region_of, region_spec, Region};
+use crate::modules::session;
 use crate::modules::session_backup::{
     self, BackupLifecycle, CleanupOutcome, CLEANUP_STATE_SAFE_TERMINATED,
     OPERATION_LIFECYCLE_VERSION,
@@ -503,25 +506,31 @@ fn list_sessions_for_user_at(paths: &SessionPaths, uid: &str) -> Value {
     }
     let has_custom = column_exists(&conn, "sessions", "custom_title");
     let has_playground = column_exists(&conn, "sessions", "is_playground");
-    let sql = match (has_custom, has_playground) {
-        (true, true) => {
-            "SELECT id, cwd, title, custom_title, updated_at, is_playground FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (true, false) => {
-            "SELECT id, cwd, title, custom_title, updated_at, 0 FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (false, true) => {
-            "SELECT id, cwd, title, NULL, updated_at, is_playground FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
-        (false, false) => {
-            "SELECT id, cwd, title, NULL, updated_at, 0 FROM sessions \
-             WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC"
-        }
+    // ★ 与 `session.rs::query_session_rows` 同口径：cwd 已注册为空间路径 ⇒ 归为「工作区」，
+    //   无视 sessions.is_playground 的错标（客户端在新工作区里创建的会话会被错标为 playground）。
+    let has_spaces = table_exists(&conn, "spaces") && table_exists(&conn, "space_folders");
+    let cwd_is_space_expr = if has_spaces {
+        "EXISTS( \
+            SELECT 1 FROM space_folders sf JOIN spaces sp ON sp.id = sf.space_id \
+            WHERE sp.user_id = sessions.user_id \
+              AND replace(sf.path, '\\', '/') = replace(sessions.cwd, '\\', '/') \
+        )"
+    } else {
+        "0"
     };
-    let mut stmt = match conn.prepare(sql) {
+    let base_cols = match (has_custom, has_playground) {
+        (true, true) => "id, cwd, title, custom_title, updated_at, is_playground",
+        (true, false) => "id, cwd, title, custom_title, updated_at, 0",
+        (false, true) => "id, cwd, title, NULL, updated_at, is_playground",
+        (false, false) => "id, cwd, title, NULL, updated_at, 0",
+    };
+    let sql = format!(
+        "SELECT {base_cols}, {cwd_is_space} FROM sessions \
+         WHERE user_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC",
+        base_cols = base_cols,
+        cwd_is_space = cwd_is_space_expr
+    );
+    let mut stmt = match conn.prepare(&sql) {
         Ok(s) => s,
         Err(_) => return json!([]),
     };
@@ -533,25 +542,31 @@ fn list_sessions_for_user_at(paths: &SessionPaths, uid: &str) -> Value {
             row.get::<_, Option<String>>(3)?,
             row.get::<_, Option<i64>>(4)?,
             row.get::<_, Option<i64>>(5)?,
+            row.get::<_, Option<i64>>(6)?,
         ))
     });
 
     let mut sessions: Vec<Value> = Vec::new();
     if let Ok(iter) = rows {
         for r in iter.flatten() {
-            let (cid, cwd, title, custom_title, updated_at, is_playground) = r;
+            let (cid, cwd, title, custom_title, updated_at, is_playground, cwd_is_space) = r;
             let cid = cid.unwrap_or_default();
             let cwd = cwd.unwrap_or_default();
             if is_claw_workspace(&cwd) {
                 continue;
             }
+            let playground = if cwd_is_space.unwrap_or(0) != 0 {
+                false
+            } else {
+                is_playground.unwrap_or(0) != 0
+            };
             sessions.push(json!({
                 "id": cid,
                 "title": session_display_title(title, custom_title),
                 "cwd": cwd,
                 "updatedAt": updated_at.unwrap_or(0),
                 "hasHistory": find_project_jsonl(paths, &cid).is_some(),
-                "isPlayground": is_playground.unwrap_or(0) != 0,
+                "isPlayground": playground,
             }));
         }
     }
@@ -679,6 +694,25 @@ fn insert_session_copy(
     // 写事务的提交必须可靠持久：在本次实际写连接上确认 synchronous ≥ FULL。
     session_backup::ensure_full_synchronous(&conn)?;
     let target_cols = session_table_columns(&conn)?;
+    let source_cwd = source_row
+        .iter()
+        .find(|(name, _)| name == "cwd")
+        .and_then(|(_, value)| match value {
+            rusqlite::types::Value::Text(path) if !path.trim().is_empty() => Some(path.clone()),
+            _ => None,
+        });
+    let normalized_cwd = source_cwd.as_deref().map(session::normalize_space_path);
+    // #375 P0-2：目标账号下按 cwd 复用/补建 space（禁止照抄源账号 space_id）；
+    // 目标库无 spaces 表或补建失败时置 NULL，不阻塞复制。
+    let target_space_id = session::ensure_target_space(
+        &conn,
+        None,
+        source_uid,
+        target_uid,
+        normalized_cwd.as_deref().unwrap_or_default(),
+    )
+    .ok()
+    .flatten();
 
     let mut cols: Vec<String> = Vec::with_capacity(target_cols.len());
     let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(target_cols.len());
@@ -699,6 +733,13 @@ fn insert_session_copy(
             "user_id" => rusqlite::types::Value::Text(target_uid.to_string()),
             "created_at" | "updated_at" => rusqlite::types::Value::Integer(now_ms()),
             "deleted_at" => rusqlite::types::Value::Null,
+            "cwd" if normalized_cwd.is_some() => {
+                rusqlite::types::Value::Text(normalized_cwd.clone().unwrap_or_default())
+            }
+            "space_id" => match &target_space_id {
+                Some(id) => rusqlite::types::Value::Text(id.clone()),
+                None => rusqlite::types::Value::Null,
+            },
             _ => value,
         };
         cols.push(col.clone());
@@ -1027,6 +1068,8 @@ fn run_copy(
         target_uid: &target.uid,
         target_account_id: target.account_id.clone(),
         pending: &pending,
+        store_cache: RefCell::new(None),
+        row_owner_cache: RefCell::new(HashMap::new()),
     };
 
     let mut copied: Vec<Value> = Vec::new();
@@ -1044,7 +1087,12 @@ fn run_copy(
         }
     } else {
         for cid in session_ids {
-            match copy_one_session(&context, cid) {
+            let outcome = copy_one_session(&context, cid);
+            // 新复制会改关联表，下一次解析必须重新加载；已关联快路径可继续复用同一份 store。
+            if !matches!(outcome, Ok(CopyOutcome::AlreadyLinked { .. })) {
+                *context.store_cache.borrow_mut() = None;
+            }
+            match outcome {
                 Ok(CopyOutcome::Copied {
                     new_id,
                     group_id,
@@ -1121,6 +1169,40 @@ struct CopyContext<'a> {
     target_uid: &'a str,
     target_account_id: Option<String>,
     pending: &'a [Operation],
+    /// 整批复制复用同一份关联表（已关联会话不再逐条读 1 MB JSON）。
+    store_cache: RefCell<Option<Result<Option<LinkStore>, String>>>,
+    /// 同一批内复用会话行归属查询（按 db 路径 + session id 缓存）。
+    row_owner_cache: RefCell<HashMap<(PathBuf, String), Option<String>>>,
+}
+
+fn cached_store(context: &CopyContext) -> Result<Option<LinkStore>, String> {
+    if let Some(cached) = context.store_cache.borrow().as_ref() {
+        return cached.clone();
+    }
+    let loaded = match session_link::load_store(context.paths) {
+        StoreState::Missing => Ok(None),
+        StoreState::Ready(store) => Ok(Some(store)),
+        StoreState::Unavailable(reason) => Err(format!("{reason}；已阻止复制")),
+    };
+    *context.store_cache.borrow_mut() = Some(loaded.clone());
+    loaded
+}
+
+fn cached_session_row_owner(
+    context: &CopyContext,
+    paths: &SessionPaths,
+    cid: &str,
+) -> Option<String> {
+    let key = (paths.workbuddy_db(), cid.to_string());
+    if let Some(owner) = context.row_owner_cache.borrow().get(&key) {
+        return owner.clone();
+    }
+    let owner = session_row_owner(paths, cid);
+    context
+        .row_owner_cache
+        .borrow_mut()
+        .insert(key, owner.clone());
+    owner
 }
 
 /// 单个会话的一次复制结果。
@@ -1146,30 +1228,25 @@ struct TargetResolution {
 }
 
 /// 目标账号在关联组内的 active 成员是否真实有效：正文可验证 + 会话行归属正确。
-fn member_is_valid(paths: &SessionPaths, member: &LinkMember) -> bool {
+fn member_is_valid(context: &CopyContext, paths: &SessionPaths, member: &LinkMember) -> bool {
     let Some(body) = find_project_jsonl(paths, &member.session_id) else {
         return false;
     };
-    match session_link::read_content_snapshot(&body, &member.session_id) {
+    match session_link::read_content_snapshot_digest_cached(&body, &member.session_id) {
         ContentState::Ready(_) => {}
         ContentState::Missing | ContentState::Unavailable(_) => return false,
     }
-    session_row_owner(paths, &member.session_id).is_some_and(|owner| owner == member.uid)
+    cached_session_row_owner(context, paths, &member.session_id)
+        .is_some_and(|owner| owner == member.uid)
 }
 
 /// 解析（variant, 来源会话）所属组，以及目标账号是否已有有效副本。
 fn resolve_target(context: &CopyContext, cid: &str) -> Result<TargetResolution, String> {
-    let store = match session_link::load_store(context.paths) {
-        StoreState::Missing => {
-            return Ok(TargetResolution {
-                group_id: None,
-                existing_link: None,
-            })
-        }
-        StoreState::Ready(store) => store,
-        StoreState::Unavailable(reason) => {
-            return Err(format!("{reason}；已阻止复制"));
-        }
+    let Some(store) = cached_store(context)? else {
+        return Ok(TargetResolution {
+            group_id: None,
+            existing_link: None,
+        });
     };
     // 身份查找按**源档**（跨档组的源成员记源档位，组级 variant 不参与判定）。
     let Some(group) = session_link::find_group_for_identity(
@@ -1192,7 +1269,7 @@ fn resolve_target(context: &CopyContext, cid: &str) -> Result<TargetResolution, 
             existing_link: None,
         });
     };
-    if member_is_valid(context.paths, member) {
+    if member_is_valid(context, context.paths, member) {
         return Ok(TargetResolution {
             group_id,
             existing_link: Some(member.session_id.clone()),
@@ -1301,6 +1378,14 @@ fn copy_one_session(context: &CopyContext, cid: &str) -> Result<CopyOutcome, Str
     let Some(source_path) = find_project_jsonl(context.source_paths, cid) else {
         return Err("会话内容不存在，未复制".to_string());
     };
+    // 已关联快路径先查关联：命中有效目标成员时不必读源正文 / 逐行解析。
+    let resolution = resolve_target(context, cid)?;
+    if let Some(session_id) = resolution.existing_link {
+        return Ok(CopyOutcome::AlreadyLinked {
+            session_id,
+            group_id: resolution.group_id.unwrap_or_default(),
+        });
+    }
     let snapshot = match session_link::read_content_snapshot(&source_path, cid) {
         ContentState::Ready(snapshot) => snapshot,
         ContentState::Missing => return Err("会话内容不存在，未复制".to_string()),
@@ -1308,19 +1393,11 @@ fn copy_one_session(context: &CopyContext, cid: &str) -> Result<CopyOutcome, Str
             return Err(format!("会话内容无法验证（{reason}），未复制"));
         }
     };
-    let source_owner = session_row_owner(context.source_paths, cid);
+    let source_owner = cached_session_row_owner(context, context.source_paths, cid);
     match source_owner.as_deref() {
         Some(owner) if owner == context.source_uid => {}
         Some(_) => return Err("源会话不属于当前账号，未复制".to_string()),
         None => return Err("数据库中找不到源会话记录，未复制".to_string()),
-    }
-
-    let resolution = resolve_target(context, cid)?;
-    if let Some(session_id) = resolution.existing_link {
-        return Ok(CopyOutcome::AlreadyLinked {
-            session_id,
-            group_id: resolution.group_id.unwrap_or_default(),
-        });
     }
 
     // 预分配身份：维护记录（allocating）先于任何备份与业务写入（design §3）。
@@ -1798,6 +1875,182 @@ pub fn parse_sync_selections(value: Option<&Value>) -> Result<Vec<SyncSelection>
     items.iter().map(SyncSelection::parse).collect()
 }
 
+/// 预览时批量读取会话行，避免每组 5 次 `open_db`（#381：178 组曾开 890 次库）。
+#[derive(Debug, Clone, Default)]
+struct PreviewSessionRow {
+    title: Option<String>,
+    custom_title: Option<String>,
+    cwd: Option<String>,
+    user_id: Option<String>,
+    status: Option<String>,
+    deleted: bool,
+}
+
+struct PreviewRowIndex {
+    rows: HashMap<(PathBuf, String), PreviewSessionRow>,
+}
+
+impl PreviewRowIndex {
+    /// 一次性把参与本次预览的来源 / 目标成员行读入内存（每个库只开 1 个只读连接）。
+    fn preload<'a, I>(
+        groups: I,
+        member_paths: &dyn Fn(&LinkGroup, &LinkMember) -> SessionPaths,
+        uids: &[&str],
+    ) -> Self
+    where
+        I: IntoIterator<Item = &'a LinkGroup>,
+    {
+        let mut wanted: HashMap<PathBuf, HashSet<String>> = HashMap::new();
+        for group in groups {
+            for member in &group.members {
+                if uids.iter().any(|uid| *uid == member.uid) {
+                    let paths = member_paths(group, member);
+                    wanted
+                        .entry(paths.workbuddy_db())
+                        .or_default()
+                        .insert(member.session_id.clone());
+                }
+            }
+        }
+        let mut rows = HashMap::new();
+        for (db, ids) in wanted {
+            for (cid, row) in load_preview_rows_for_db(&db, &ids) {
+                rows.insert((db.clone(), cid), row);
+            }
+        }
+        Self { rows }
+    }
+
+    fn row(&self, paths: &SessionPaths, cid: &str) -> Option<&PreviewSessionRow> {
+        self.rows.get(&(paths.workbuddy_db(), cid.to_string()))
+    }
+
+    fn row_info(&self, paths: &SessionPaths, cid: &str) -> Option<(String, String)> {
+        let row = self.row(paths, cid)?;
+        if row.deleted {
+            return None;
+        }
+        Some((
+            session_display_title(row.title.clone(), row.custom_title.clone()),
+            row.cwd.clone().unwrap_or_default(),
+        ))
+    }
+
+    fn row_owned_by(&self, paths: &SessionPaths, member: &LinkMember) -> bool {
+        self.row(paths, &member.session_id)
+            .is_some_and(|row| !row.deleted && row.user_id.as_deref() == Some(member.uid.as_str()))
+    }
+
+    fn status(&self, paths: &SessionPaths, cid: &str) -> Option<String> {
+        let row = self.row(paths, cid)?;
+        if row.deleted {
+            return None;
+        }
+        row.status.clone()
+    }
+}
+
+fn load_preview_rows_for_db(
+    db: &Path,
+    ids: &HashSet<String>,
+) -> HashMap<String, PreviewSessionRow> {
+    let Some(conn) = open_db(db, true) else {
+        return HashMap::new();
+    };
+    if !table_exists(&conn, "sessions") || ids.is_empty() {
+        return HashMap::new();
+    }
+    let has_custom_title = column_exists(&conn, "sessions", "custom_title");
+    let has_status = column_exists(&conn, "sessions", "status");
+    let custom_expr = if has_custom_title {
+        "custom_title"
+    } else {
+        "NULL"
+    };
+    let status_expr = if has_status { "status" } else { "NULL" };
+    let ids: Vec<&String> = ids.iter().collect();
+    let mut out = HashMap::new();
+    for chunk in ids.chunks(400) {
+        let placeholders = std::iter::repeat("?")
+            .take(chunk.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "SELECT id, title, {custom_expr}, cwd, user_id, {status_expr}, deleted_at \
+             FROM sessions WHERE id IN ({placeholders})"
+        );
+        let Ok(mut statement) = conn.prepare(&sql) else {
+            continue;
+        };
+        let rows = statement.query_map(
+            rusqlite::params_from_iter(chunk.iter().map(|id| id.as_str())),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    PreviewSessionRow {
+                        title: row.get(1)?,
+                        custom_title: row.get(2)?,
+                        cwd: row.get(3)?,
+                        user_id: row.get(4)?,
+                        status: row.get(5)?,
+                        deleted: row.get::<_, Option<i64>>(6)?.is_some(),
+                    },
+                ))
+            },
+        );
+        if let Ok(rows) = rows {
+            for (cid, row) in rows.flatten() {
+                out.insert(cid, row);
+            }
+        }
+    }
+    out
+}
+
+/// 预览专用正文摘要（不保留正文文本；命中缓存时不重新读全文）。
+fn preview_member_content_state(paths: &SessionPaths, session_id: &str) -> ContentState {
+    match find_project_jsonl(paths, session_id) {
+        Some(path) => session_link::read_content_snapshot_digest_cached(&path, session_id),
+        None => ContentState::Missing,
+    }
+}
+
+/// 预览时记入凭据的归档状态（双方 status 与本次授权的归档动作）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct PreviewArchiveState {
+    source_status: Option<String>,
+    target_status: Option<String>,
+    /// `Some("statusOnly")` 或 None。
+    action: Option<String>,
+}
+
+fn preview_archive_state_from_rows(
+    rows: &PreviewRowIndex,
+    source_paths: &SessionPaths,
+    source_session_id: &str,
+    target_paths: &SessionPaths,
+    target_session_id: &str,
+) -> PreviewArchiveState {
+    let source_status = rows.status(source_paths, source_session_id);
+    let target_status = rows.status(target_paths, target_session_id);
+    // 预览输出只区分「有 status 值」与「无值」；缺列 / NULL / 行缺失都不授权归档。
+    let source = match &source_status {
+        Some(status) => SessionStatus::Present(Some(status.clone())),
+        None => SessionStatus::Absent,
+    };
+    let target = match &target_status {
+        Some(status) => SessionStatus::Present(Some(status.clone())),
+        None => SessionStatus::Absent,
+    };
+    let action =
+        archive_qualifies(&source, &target).then(|| ARCHIVE_ACTION_STATUS_ONLY.to_string());
+    PreviewArchiveState {
+        source_status,
+        target_status,
+        action,
+    }
+}
+
 /// 成员当前正文状态；`projects/` 下找不到正文一律按 Missing（不当作空正文）。
 pub(crate) fn member_content_state(paths: &SessionPaths, session_id: &str) -> ContentState {
     match find_project_jsonl(paths, session_id) {
@@ -1930,15 +2183,6 @@ fn preview_archive_state(
     }
 }
 
-/// 预览时记入凭据的归档状态（双方 status 与本次授权的归档动作）。
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct PreviewArchiveState {
-    source_status: Option<String>,
-    target_status: Option<String>,
-    /// `Some("statusOnly")` 或 None。
-    action: Option<String>,
-}
-
 /// 组内是否存在该账号的成员（任意状态）：双方都有成员才谈得上「共同参与」。
 fn has_member_for(group: &LinkGroup, uid: &str) -> bool {
     group.members.iter().any(|member| member.uid == uid)
@@ -2061,7 +2305,7 @@ fn session_links_preview_at(
         }
         StoreState::Ready(store) => {
             report["storeStatus"] = json!("ready");
-            let groups: Vec<Value> = store
+            let matching: Vec<&LinkGroup> = store
                 .groups
                 .iter()
                 .filter(|group| {
@@ -2069,15 +2313,29 @@ fn session_links_preview_at(
                         && has_member_for(group, &source_uid)
                         && has_member_for(group, &target_uid)
                 })
+                .collect();
+            let fixed_paths = |_: &LinkGroup, _: &LinkMember| paths.clone();
+            let rows = PreviewRowIndex::preload(
+                matching.iter().copied(),
+                &fixed_paths,
+                &[source_uid.as_str(), target_uid.as_str()],
+            );
+            // 一次预览最多写 matching.len() 个 token：开头统一裁剪一次，避免每组扫目录。
+            session_link::prune_preview_tokens(
+                paths,
+                session_link::KEEP_PREVIEW_TOKENS.saturating_sub(matching.len()),
+            );
+            let groups: Vec<Value> = matching
+                .into_iter()
                 .map(|group| {
-                    let fixed_paths = |_: &LinkGroup, _: &LinkMember| paths.clone();
                     preview_group_item(
+                        &rows,
                         paths,
                         &fixed_paths,
                         group,
                         (variant, &source_uid),
                         (variant, &target_uid),
-                        session_link::save_preview_token,
+                        session_link::save_preview_token_unpruned,
                     )
                 })
                 .collect();
@@ -2177,20 +2435,33 @@ fn session_links_preview_cross_at(
                     resolve_source_paths(variant)
                 }
             };
-            let groups: Vec<Value> = store
+            let matching: Vec<&LinkGroup> = store
                 .groups
                 .iter()
                 .filter(|group| {
                     has_member_for(group, &source_uid) && has_member_for(group, &target_uid)
                 })
+                .collect();
+            let rows = PreviewRowIndex::preload(
+                matching.iter().copied(),
+                &member_paths,
+                &[source_uid.as_str(), target_uid.as_str()],
+            );
+            session_link::prune_preview_tokens(
+                target_paths,
+                session_link::KEEP_PREVIEW_TOKENS.saturating_sub(matching.len()),
+            );
+            let groups: Vec<Value> = matching
+                .into_iter()
                 .map(|group| {
                     preview_group_item(
+                        &rows,
                         target_paths,
                         &member_paths,
                         group,
                         (source_variant, &source_uid),
                         (target_variant, &target_uid),
-                        session_link::save_preview_token,
+                        session_link::save_preview_token_unpruned,
                     )
                 })
                 .collect();
@@ -2206,6 +2477,7 @@ fn session_links_preview_cross_at(
 /// `member_paths` 解析成员所在档位的数据根：同档恒为同一份，跨档按成员档位
 /// （源读源档、目标读目标档）；关联存储与基线与档位无关，统一走 `store_paths`。
 fn preview_group_item(
+    rows: &PreviewRowIndex,
     store_paths: &SessionPaths,
     member_paths: &dyn Fn(&LinkGroup, &LinkMember) -> SessionPaths,
     group: &LinkGroup,
@@ -2224,7 +2496,7 @@ fn preview_group_item(
     let (title, cwd) = source_any
         .and_then(|member| {
             let paths = member_paths(group, member);
-            session_row_info(&paths, &member.session_id)
+            rows.row_info(&paths, &member.session_id)
         })
         .unwrap_or_else(|| ("(无标题)".to_string(), String::new()));
     let source_summary = member_summary(source_any);
@@ -2262,10 +2534,10 @@ fn preview_group_item(
         &source_member.member_id,
         &target_member.member_id,
     );
-    let source_content = member_content_state(&source_paths, &source_member.session_id);
-    let target_content = member_content_state(&target_paths, &target_member.session_id);
-    let rows_match = member_row_owned_by(&source_paths, source_member)
-        && member_row_owned_by(&target_paths, target_member);
+    let source_content = preview_member_content_state(&source_paths, &source_member.session_id);
+    let target_content = preview_member_content_state(&target_paths, &target_member.session_id);
+    let rows_match = rows.row_owned_by(&source_paths, source_member)
+        && rows.row_owned_by(&target_paths, target_member);
     let decision = if rows_match {
         session_link::decide_sync(&source_content, &target_content, &baseline)
     } else {
@@ -2283,7 +2555,8 @@ fn preview_group_item(
     // 终态才授权；缺列/NULL/活跃态一律不授权，也不因此影响既有正文判定的结果。
     // 不可验证的判定不提供任何动作：此时既没有正文模式也不会下发凭据，若仍写出
     // archiveAction，前端摘要会显示「仅同步归档」而用户实际勾不了，等于误导。
-    let mut archive = preview_archive_state(
+    let mut archive = preview_archive_state_from_rows(
+        rows,
         &source_paths,
         &source_member.session_id,
         &target_paths,
@@ -2355,9 +2628,18 @@ pub(crate) fn preview_members(
     source: &LinkMember,
     target: &LinkMember,
 ) -> Value {
+    let member_paths = |group: &LinkGroup, member: &LinkMember| {
+        SessionPaths::for_variant(session_link::member_variant(group, member))
+    };
+    let rows = PreviewRowIndex::preload(
+        std::iter::once(group),
+        &member_paths,
+        &[source.uid.as_str(), target.uid.as_str()],
+    );
     preview_group_item(
+        &rows,
         paths,
-        &|group, member| SessionPaths::for_variant(session_link::member_variant(group, member)),
+        &member_paths,
         group,
         (session_link::member_variant(group, source), &source.uid),
         (session_link::member_variant(group, target), &target.uid),
@@ -5734,6 +6016,59 @@ mod tests {
         assert_eq!(mixed["errors"][0]["error"], "会话内容不存在，未复制");
         // 复用/失败都不算未完成写入。
         assert!(mixed.get("needsRecovery").is_none());
+    }
+
+    /// #375 P0-2：复制到目标账号时，目标账号下按 cwd 复用/补建 space，space_id 不得照抄源账号；
+    /// 同时把 cwd 归一为 `/` 分隔，避免同一目录在 WorkBuddy 侧栏分裂成两个空间。
+    #[test]
+    fn copy_remaps_space_id_to_target_account_and_normalizes_cwd() {
+        let env = ready_env("space-remap");
+        let conn = Connection::open(env.paths.workbuddy_db()).unwrap();
+        conn.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN space_id TEXT;
+             CREATE TABLE spaces (
+                 id TEXT PRIMARY KEY, user_id TEXT, device_id TEXT, name TEXT,
+                 primary_folder_path TEXT, create_folder_path TEXT, pinned INTEGER,
+                 sort_order INTEGER, status TEXT, transport TEXT, deleted_at INTEGER,
+                 created_at INTEGER, updated_at INTEGER, source_kind TEXT, last_activity_at INTEGER
+             );
+             CREATE TABLE space_folders (
+                 space_id TEXT, path TEXT, sort_order INTEGER, type TEXT, display_name TEXT
+             );
+             UPDATE sessions SET cwd = 'D:\\workbuddy\\ws-a', space_id = 'sp-src' WHERE id = 'sess-1';
+             INSERT INTO spaces (id, user_id, name, deleted_at, source_kind)
+                 VALUES ('sp-src', 'uid-a', '源空间', -1, 'user');
+             INSERT INTO space_folders (space_id, path, sort_order, type)
+                 VALUES ('sp-src', 'D:/workbuddy/ws-a', 0, 'local');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let report = copy(&env, "uid-b", &["sess-1"]);
+        assert_eq!(report["copied"].as_array().unwrap().len(), 1);
+        let new_id = env.first_copy_id(&report);
+
+        let conn = Connection::open(env.paths.workbuddy_db()).unwrap();
+        let (cwd, space_id): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT cwd, space_id FROM sessions WHERE id = ?1",
+                [&new_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(cwd.as_deref(), Some("D:/workbuddy/ws-a"));
+        let target_space = space_id.expect("应指向目标账号的 space");
+        assert_ne!(target_space, "sp-src", "不得照抄源账号的 space_id");
+        let (owner, path): (String, String) = conn
+            .query_row(
+                "SELECT sp.user_id, sf.path FROM spaces sp \
+                 JOIN space_folders sf ON sf.space_id = sp.id WHERE sp.id = ?1",
+                [&target_space],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(owner, "uid-b");
+        assert_eq!(path, "D:/workbuddy/ws-a");
     }
 
     // ---------------------------------------------------------------------------
