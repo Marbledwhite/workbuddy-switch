@@ -3,6 +3,26 @@
 本仓库的发布线：**基于 [NextAgentX/qoder-trae-workbuddy-switch](https://github.com/NextAgentX/qoder-trae-workbuddy-switch) `main` 的本地加固版**。
 标签命名：`v<上游基线或日期>-owner-guard-v2`。本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格。
 
+## [v2026.12.312143-owner-guard] — 2027-01-01
+
+上游基线同步到 NextAgentX `v2026.12.312143`（合入 6 个上游提交：PR #400 / #401），并保留/适配桌面独占守卫 V2 与网关加固。
+
+### Added
+
+- **「重新登录」入口（上游 PR #401 / #397）**：账号卡「更多」菜单与详情抽屉新增扫码重登录，不必删号重加；新凭据覆盖现有记录并清除「需重新登录」标记；账号页、聚合账号页均已接入。
+- **外部平台作用域显示账号名（#398）**：豆包 / Loomy / 小浣熊 / MiniMax 作用域在顶栏显示账号展示名。
+
+### Fixed
+
+- **回收站恢复后残留 `needs_relogin`（#397）**：恢复并覆盖凭据后清掉旧标记，并带入本次扫码的 `refreshedAt`。
+- **自动签到默认值统一为 opt-in 关闭（#398）**：WorkBuddy 自动签到默认改为关闭，与 Trae / Qoder 对齐；已有配置中的显式值不变。
+- **401 会话吊销归因（#351）**：网关 401 且响应头 `www-authenticate` 含 `Session has been revoked` 时，错误信息带上该标记便于日志/台账归因；仍保守走短冷却、不判死账号。fork 的熔断器仍按裸 401/403/12153 计数，不受影响。
+
+### 守卫适配
+
+- `schedule.rs` 合并冲突：保留本 fork 的抖动默认 10 分钟（按账号错峰）与全部 `desktop_guard` 钩子，采用上游 `checkin_enabled: false` 默认；相关单测显式打开签到并继续关闭抖动以保持确定性。
+- 版本号（`package.json` / `src-tauri/tauri.conf.json` / workspace crates）随上游升至 `2026.12.312143`。
+
 ## [v2026.12.301751-owner-guard] — 2026-12-31
 
 上游基线同步到 NextAgentX `v2026.12.301751`（合入 54 个上游提交），并保留/适配桌面独占守卫 V2 与网关加固。
